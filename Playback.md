@@ -1,0 +1,158 @@
+# Playback
+
+Reading a PikPak file at any offset, fast enough for a player, over links that expire, file objects that vanish and edge hosts that stop answering.
+
+## The stack
+
+```
+PikPakStreamReader   a read position with a read-ahead window          (one per consumer)
+        │
+BlockCache           256 KiB blocks, workers, prefetches, disk store    (one per handle)
+        │
+PikPakFileHandle     gcid identity, link minting, rebuilds              (one per file)
+        │
+RangeReader          one signed link: gates, retries, host switching    (replaced on expiry)
+        │
+streamRangeFromUrl   one HTTP range request on the CDN client
+```
+
+Everything above `RangeReader` talks to the layer below through `RangeSource`: one remote file, readable at any offset, with a priority on each read.
+
+```kotlin
+interface RangeSource {
+    suspend fun <T> read(start: Long, length: Long, priority: Int = 0, block: suspend (ByteReadChannel) -> T): T
+    suspend fun readBytes(start: Long, length: Long, priority: Int = 0): ByteArray   // short at EOF, like a file read
+}
+```
+
+The stream reader and `downloadTo` take a `RangeSource` rather than a `RangeReader` because a handle retires its reader — on expiry and on rebuild — and anything holding the instance it was handed once would keep reading through one the handle has already replaced. Taking the interface means every read asks again.
+
+**Priority decides who takes the next free slot, never who keeps one.** A slot is not taken back from a read already running, so the *length* of low-priority reads is what bounds how long a high-priority read waits. Measured on a saturated 50 Mbit/s line across eight connections: 1 MiB background requests made playback wait up to three seconds; halving them brought the worst wait under one.
+
+## Quick use
+
+```kotlin
+val handle = client.fileHandle(detail, mediaId = null)       // or PikPakFileHandle(client, gcid, size, name, initialFileId = id)
+handle.openStream().use { stream ->
+    stream.seekTo(position)
+    val n = stream.read(buffer, 0, buffer.size)               // at most one block per call; -1 at EOF
+}
+handle.close()
+```
+
+`read` and `seekTo` suspend. `close` does not, so a player can release its input from a lifecycle callback with no coroutine, and closing a stream from another thread is a supported way to abort a read parked on it.
+
+## RangeReader: one signed link
+
+- **Two gates.** Every read takes a slot of the file's gate (8, the per-link cap) and then one of the account's (16). Per file first: that bounds one file to its own budget of account slots, so a busy file cannot starve another. The file's gate belongs to the handle, not to the reader, because reads on a retired reader keep running; a replacement with its own gate would let one link carry up to twice its cap until they drain.
+- **Priority, then age, then arrival.** A contended slot goes to the higher priority; among equals, to the older *demand* — a `RequestOrder` carried on the coroutine context, set by the stream reader — and only then to the earlier arrival. See [Prefetching](#prefetching) for why.
+- **Expiry** (401/403) asks the URL provider for a fresh link; concurrent reads share one refresh.
+- **503** is the per-link cap: waited out with growing pauses, up to 30 times, without counting as a failure.
+- **A truncated body** resumes from the offset already delivered. The channel the caller reads is stitched across however many requests it took.
+- **A silent host.** A request that gets no response headers within **2 s** is abandoned for a fresh link, which PikPak signs for a host picked anew. The clock restarts whenever the HTTP layer receives and retries a 5xx or 429 — that host answered — so only complete silence counts. A body that goes silent for **3 s** once bytes were flowing is treated as a dropped connection and resumed.
+- **Host health, account-wide.** A silent host is recorded on the client for ten minutes, but only while some other host has answered in the last ten seconds: a dropped Wi-Fi silences every request at once, and recording those would blacklist the whole pool. A link any handle mints onto a recorded host is minted again, up to twice.
+
+Every HTTP attempt can be observed through `onRangeAttempt` (on the handle, or `onAttempt` on a bare reader) as a `RangeAttempt`: offset, bytes, time to headers, time to first byte, bytes per 200 ms, the retries the HTTP layer made underneath, the host, and how it ended — `Complete`, `Expired`, `Throttled`, `Rejected`, `Failed`, or `Cancelled` when the reader stopped it because nobody wanted the rest. Most attempts a player makes end `Cancelled`; that is not a fault.
+
+## PikPakFileHandle: the file, not the file object
+
+PikPak stores content by hash. The handle holds the **gcid** as the file's identity and treats the file id as a cache of it:
+
+- **Expiry** → read the detail again, take the fresh link. One request, about 180 ms.
+- **A rejection, or a detail that answers 404** → the file object is gone. Create a new one from the gcid (`instantCreate`) and continue. Two requests, about 380 ms. No caller help is needed, and offsets already read stay valid: it is the same bytes.
+
+Details the handle uses:
+
+- **Links are reused.** A reader's first link is the one already in hand while it is usable — one passed in from a detail the caller just fetched (`client.fileHandle(detail)`), or one the size probe minted a moment ago. Without it a transcode cost three detail lookups before its first byte.
+- **The variant is fixed** for the handle's life (`mediaId`, null for the original). Switching mid-file would change the bytes under offsets already read.
+- **A transcode's length** is not in the metadata and costs a one-byte range probe; it is kept per gcid and variant on the client, and can be passed in (`streamSize`).
+- **Leases.** `onObjectMinted` reports every file object the handle is done with — the initial one once a link has been minted from it, and every one a rebuild replaced — so a caller that creates objects only to mint links can delete them. `closeAndReport()` collects a report still owed; `close()` cannot, not being suspending.
+- **Two rebuilds may race** and orphan one file object. Serialising them would hold a lock across two round trips on the path that is already slow; the orphan is reported, not dropped.
+
+## Streams and the block cache
+
+Every stream opened on one handle shares one `BlockCache`: fixed 256 KiB blocks keyed by offset, least recently used evicted first, capped at 64 MiB, filled by up to 8 workers.
+
+- **A stream is a cursor**: a position, a read-ahead window (32 MiB by default, `readAheadLimit` to lower it), and a role. Several can read at once. A player that opens a second connection to seek opens a second stream; an interleaved MP4 read in two places at once keeps both windows filling. Bytes one stream fetched are there for the other.
+- **Nothing is fetched until a stream reads.** A stream opened only to prefetch would otherwise pull a whole read-ahead from offset zero.
+- **Blocks, not a sliding window**, because mpv opens a Matroska file by reading the head, jumping to the tail for the Cues and jumping back; a window would discard one end each time.
+- **Wide fetches.** From a start or a seek a fetch is one block, so a cold open spreads across all connections. Once 8 MiB ahead of the position is cached or on its way, fetches take two blocks, halving the per-request latency of a settled stream.
+- **Cancellation.** A fetch no stream's window and no prefetch covers any more — its stream moved or closed — is cancelled. What the stream needs back is the connection.
+- **Failure is local.** A block that fails three times (each attempt already carrying RangeReader's own retries) fails the reads and prefetches waiting on it, and nothing else. The next read of it tries once more before reporting. The stream stays usable.
+- **Memory.** Blocks inside any window are not evicted, which is why the cap must clear one window plus every block the workers can hold. Several streams can together cover more than the cap; then the block a stream is stopped on may evict the one needed last — the cached block farthest ahead of its stream.
+
+`wastedBytes` counts blocks evicted before anyone read them. A read that waits says read-ahead was too shallow; this is the only signal that it was too deep.
+
+### Priorities
+
+| Priority | Constant | What asks for it |
+| ---: | --- | --- |
+| 101 | `INDEX_PRIORITY` | A container index the demuxer needs before any frame: Matroska Cues, a trailing `moov` |
+| 100 | `BLOCKING_PRIORITY` | The block a foreground stream is stopped on |
+| 10 | `READ_AHEAD_PRIORITY` | Foreground read-ahead |
+| 8 | `WARM_PRIORITY` | A foreground prefetch: the file the user will see next |
+| 5 | `BACKGROUND_BLOCKING_PRIORITY` | The block a background stream is stopped on |
+| 1 | `BACKGROUND_READ_AHEAD_PRIORITY` | Background read-ahead and background prefetch |
+
+`INDEX_PRIORITY` sits above blocking on purpose: until the index arrives there is no first frame, so nothing is really blocked yet.
+
+### Roles
+
+A stream is `FOREGROUND` (what the user is watching) or `BACKGROUND` (warmed for later). Changing the role keeps the cache. While the account has any foreground demand, a file with none of its own keeps at most **two** requests in flight, each a single block: priority cannot take back a slot a background read holds, so bounding the background reads is what bounds playback's wait.
+
+### Prefetching
+
+```kotlin
+val job = handle.prefetch(listOf(0L until headBytes), StreamRole.FOREGROUND)   // no stream needed
+stream.prefetch(listOf(size - 512 * 1024 until size), PikPakStreamReader.INDEX_PRIORITY)
+job.await()      // completes when cached, fails if a block cannot be fetched
+job.cancel()     // withdraws the request; fetches only it wanted are cancelled
+```
+
+A prefetch fetches ranges without a read position, so a later seek does not cancel it. Ties at the gates go to the **older demand**: files prefetched in the order they will be played finish in that order. Before this, a worker queued one block at a time and the gates served equal priorities by arrival, so eight files prefetched together took turns block by block and all finished late; the only fix a caller had was to prefetch two at a time itself.
+
+### Keeping blocks on disk
+
+```kotlin
+PikPakFileHandle(..., blockStore = myStore)            // or client.fileHandle(detail, blockStore = myStore)
+
+interface BlockStore {
+    suspend fun read(file: String, offset: Long, length: Int): ByteArray?
+    suspend fun write(file: String, offset: Long, bytes: ByteArray)
+}
+```
+
+The handle asks the store before the network and offers it every block the network delivered. What to keep and for how long is the store's decision — the SDK still writes nothing to disk on its own. `file` names content, not a file object (`gcid/mediaId`), so a store hit survives a new file object and a new link. Reads run on the workers, so a slow store slows the stream; writes go through a queue of 16 blocks and are dropped when it is full, so a slow disk misses offers instead of filling memory. A store that throws is treated as holding nothing.
+
+## Transcoded variants
+
+A video exists as the uploaded original and, once PikPak has transcoded it, as MPEG-TS variants at 1080P, 720P and 480P — separate resources with their own links and lengths.
+
+```kotlin
+val v = detail.resolveVariant(VariantPreference.Resolution("720P"))   // falls back to the original
+val handle = client.fileHandle(detail, mediaId = v.mediaId)
+handle.variants()                                                     // what PikPak holds for this content
+```
+
+`resolveVariant` is the only place a missing or still-transcoding variant falls back to the original. After that the choice is locked: a refresh keeps the same `mediaId` and fails when that variant is gone, rather than serving another variant's bytes at an offset the caller has committed to. To reopen later, persist the gcid and the `mediaId`, not the file id.
+
+**Fact.** Transcodes belong to the content, not the file object: an instant-created copy of an already-transcoded gcid arrives with every variant present. Nothing schedules a transcode — one with none still had only the original after two minutes and after its bytes were read (2026-09-11) — so a caller finding only the original should read it rather than wait. Transcodes carry no embedded subtitles and a lower audio bitrate, and a transcode is MPEG-TS: its length is a multiple of 188, and any 188-aligned slice of it plays from its next keyframe.
+
+## Downloading to disk
+
+```kotlin
+client.fileHandle(detail).use { it.downloadTo(dest, totalSize = detail.sizeBytes) }
+```
+
+Blocks are fetched over `concurrency` connections (4 by default) and appended strictly in order, so the file is at every moment a valid prefix and its length is the progress: an interrupted download resumes from what is on disk and needs no bitmap. Only the writes are ordered — the fetches slide, so a slow block delays the write, not the next request. Cancelling is pausing. `concurrency = 1` is a single-connection download.
+
+`downloadTo` reads through `RangeSource` and nothing else, so it shares no blocks with the handle's cache or store: a file downloaded while it plays is fetched twice. See [[Architecture]].
+
+## A bare RangeReader
+
+```kotlin
+val reader = client.rangeReader(fileId, mediaId = null)     // refreshes through getFile(fileId)
+reader.readBytes(0, 64 * 1024)
+```
+
+For short-lived reads by file id. It does not survive the file id dying; a handle does.
