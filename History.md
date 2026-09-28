@@ -2,6 +2,21 @@
 
 What was removed or rewritten, and why. The reasons are the point: each of these is the kind of thing that comes back if nobody remembers why it went.
 
+## 1.2.0: urgent reads
+
+Added, not breaking:
+
+- **`PikPakStreamReader.urgent`** and **`STREAMING_PRIORITY`** (50). A stream's blocked read used to go out at `BLOCKING_PRIORITY` whatever it was for, and a player filling its buffer blocks on every read; those fills filled the top band a seek needed. Now a blocked read is at the top only while the caller marks the stream urgent, and at 50 otherwise. See [[Playback]].
+
+Changed:
+
+- **A read the stream is stopped on never explores an unmeasured host**, at either band. The line used to be `BLOCKING_PRIORITY`; a buffer fill at 50 is still a read the player stops on if it is late.
+
+Considered and not done:
+
+- **Raising the priority of requests already queued** when a stream turns urgent. It needs the gates to find and reorder waiters by demand. With the top band otherwise nearly empty, a request issued after the flag is set wins the next slot anyway; revisit if a stall is measured waiting on a request queued before it.
+- **Deciding urgency inside the SDK**, from a seek or a newly opened stream. Behind a loopback proxy a seek and a preloading player opening a file both arrive as a new stream at an offset; only the caller knows which one someone is looking at.
+
 ## 1.1.0: edge hosts, root domains, a download ceiling
 
 Added, none of it breaking; every default keeps 1.0.0's behaviour except host steering, which only acts once it has measured a reason to:

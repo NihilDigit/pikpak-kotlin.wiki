@@ -54,7 +54,7 @@ handle.close()
 - **Host steering** (`steerEdgeHosts`, on by default). A slow host answers promptly, so the silence check never fires, and re-minting keeps landing on the same few hosts ([[Measurements]]). But a link is not bound to its host: the same path and signature work on any host of its family (`dl-z01a-*` with `dl-z01a-*`, same root domain). So each attempt may go to a sibling host instead of the link's own:
   - **Speed is recorded per host, account-wide**, from every attempt of every file that delivered at least 256 KiB, as the rate from its first byte to its last. A host's figure is the lower median of its recent samples (at least two, within ten minutes).
   - **A read moves** when the link's host is at least **4×** slower than a sibling, or silent, and only to a sibling that has itself delivered on this account — the fastest one.
-  - **Background and read-ahead reads explore**: at most one attempt every **5 s** account-wide goes to a sibling with no figures yet, until three hosts of the family have them. Without this a single file never compares its host with anything. Reads at `BLOCKING_PRIORITY` and above never explore, since the sibling may be a slow one.
+  - **Background and read-ahead reads explore**: at most one attempt every **5 s** account-wide goes to a sibling with no figures yet, until three hosts of the family have them. Without this a single file never compares its host with anything. Reads a stream is stopped on — `STREAMING_PRIORITY` and above — never explore, since the sibling may be a slow one.
   - **Candidates** are hosts this account's links have named, then a built-in list of hosts seen in 2026. A listed host is only a candidate: it is used as a destination only after it has delivered.
   - **A sibling that fails** a rerouted attempt in any way — refused handshake, 403, 404, silence, an empty body — is left alone for ten minutes, and the read goes straight back to the link's own host. That failure is not counted against the read and does not refresh the link: it says nothing about the link.
   - **Only this account's hosts are compared with each other**, so a slow line or a slow consumer slows every host alike and moves nothing.
@@ -96,13 +96,16 @@ Every stream opened on one handle shares one `BlockCache`: fixed 256 KiB blocks 
 | Priority | Constant | What asks for it |
 | ---: | --- | --- |
 | 101 | `INDEX_PRIORITY` | A container index the demuxer needs before any frame: Matroska Cues, a trailing `moov` |
-| 100 | `BLOCKING_PRIORITY` | The block a foreground stream is stopped on |
+| 100 | `BLOCKING_PRIORITY` | The block an `urgent` foreground stream is stopped on |
+| 50 | `STREAMING_PRIORITY` | The block any other foreground stream is stopped on |
 | 10 | `READ_AHEAD_PRIORITY` | Foreground read-ahead |
 | 8 | `WARM_PRIORITY` | A foreground prefetch: the file the user will see next |
 | 5 | `BACKGROUND_BLOCKING_PRIORITY` | The block a background stream is stopped on |
 | 1 | `BACKGROUND_READ_AHEAD_PRIORITY` | Background read-ahead and background prefetch |
 
 `INDEX_PRIORITY` sits above blocking on purpose: until the index arrives there is no first frame, so nothing is really blocked yet.
+
+**Urgent or streaming.** A stream cannot tell a seek from a buffer fill: a player fills its buffer with blocking reads while seconds of video are still in hand, and a seek arrives as just another stream opened at an offset. Until 1.2.0 both went out at `BLOCKING_PRIORITY`, and the fills crowded out the seek — in a feed with three players they were nearly half of all requests, 88 to 94 in every 200, and a seek, as the newest demand, lost every tie to them. So the caller says: `PikPakStreamReader.urgent` is set while someone is actually waiting — a seek that has not shown its frame, a stall, a first frame the user has scrolled to — and cleared when the wait is over. Everything else a stream is stopped on goes at `STREAMING_PRIORITY`, still above every read-ahead and prefetch. With it set only then, the top band carried one to three requests per ten seconds, and seeks in Piko's feed resumed in 250 to 650 ms (desktop and a phone, transcoded clips). Requests already queued keep the priority they were issued at.
 
 ### Roles
 

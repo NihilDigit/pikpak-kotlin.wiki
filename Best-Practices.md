@@ -30,9 +30,13 @@ What works, learned mostly by building [Piko](https://github.com/NihilDigit/piko
 
 **Fetch the tail with the head.** When a request starts at offset 0, prefetch the last 512 KiB at `INDEX_PRIORITY`: a Matroska file's Cues and a trailing MP4 `moov` are there, and the demuxer jumps to them before the first frame. A faststart MP4 wastes 512 KiB, which is cheaper than probing the format first.
 
-**Lower `readAheadLimit` for excerpts.** The default 32 MiB is for a film. A 30-second clip needs about ten seconds ahead; every block beyond that is taken from the budget the next clip needs. Piko sets it from the stream's average bitrate: 10 s × 1.5.
+**Lower `readAheadLimit` for excerpts.** The default 32 MiB is for a film. A 30-second clip needs about ten seconds ahead, and only once someone is watching it: every block beyond that is taken from the budget the next clip needs. Piko holds a clip's read-ahead at the minimum (one block) and the player's own buffer at two seconds until the clip has played three, then widens both to ten seconds, sized from the stream's average bitrate × 1.5.
+
+**Keep short-lived streams short.** A stream opened to read a few kilobytes — a timestamp, a keyframe search — still gets the 32 MiB window and keeps asking for blocks until it is closed. Set `readAheadLimit` to the minimum on it first. And open it in the role of the work it serves: a helper read that gates whether a clip is ready, run as a background stream after the foreground prefetch finished, is capped at two requests and queued behind every prefetch — in Piko it made clips finish one after another at a fraction of the line.
 
 **Mark what is on screen.** `StreamRole.FOREGROUND` for the stream the user watches, `BACKGROUND` for anything preloaded; switch as the user moves. The cache survives the switch.
+
+**Say when someone is waiting.** Set `urgent` on the streams of the item on screen while a seek has not shown its frame, while the player reports buffering, and before its first frame; clear it afterwards. Not every player reports buffering on a seek (Piko's desktop backend does not), so track the seek yourself. See [[Playback]].
 
 ## Warming what comes next
 
@@ -40,7 +44,7 @@ What works, learned mostly by building [Piko](https://github.com/NihilDigit/piko
 
 **Prefetch in the foreground band, not as background streams.** A background file keeps two single-block requests in flight while anything plays: fine for idle warming, too slow for the next item in a feed — Piko measured five to six seconds per clip that way, and one to two seconds as a foreground prefetch, which still ranks below the playing stream's own reads.
 
-**Prefetch enough to play, not just to start.** An item admitted to the queue after only its first frame was fetched starts playing and immediately competes with the next prefetch. Piko fetches the first keyframe plus eight seconds before a clip may be swiped to.
+**Prefetch enough to play, not more.** An item admitted to the queue after only its first frame was fetched starts playing and immediately competes with the next prefetch; one that waits for thirteen seconds of video leaves the queue thin when the user swipes fast. Piko fetches five seconds from the first keyframe, admits the clip, and fetches the rest only once it has played three (see `readAheadLimit` above). Keep the player's own probing inside what was fetched, too: FFmpeg probes up to 5 MB when it opens a stream, past a short head and onto a cold edge host — Piko caps it at 1 MB and one second for previews.
 
 **Warm a few, not many.** Twenty-odd clips warming at once split the line and mostly go unwatched. Piko keeps eight ready ahead of the furthest point reached and prepares the detail and length of twelve (the API calls are cheap, the bytes are not); with that, cold start was 1.9 s and nearly every swipe landed on a playable clip.
 
