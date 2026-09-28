@@ -22,11 +22,11 @@ Predicates on `PikPakException`: `isCaptchaRequired` and `isRefreshTokenInvalid`
 
 **401, once.** A token the server refuses before its own expiry sends the request through the login ladder again, passing over the refused token, and retries once. Concurrent 401s on the same token produce one re-authentication, the same way.
 
-**Range reads** add their own layer on top — expiry refresh, 503 waits, resuming truncated bodies, moving off silent hosts — described in [[Playback]]. A block of the stream cache is attempted 3 times, each with all of that underneath, before its reads fail.
+**Range reads** add their own layer on top — expiry refresh, 503 waits, resuming truncated bodies, moving off silent and slow hosts — described in [[Playback]]. An attempt the reader sent to a sibling host that then fails, with a 403, a 404, a refused handshake or silence, is not a failure of the read: the sibling is set aside, the link is not refreshed, and the next attempt goes to the link's own host without counting against the read's attempts. A 503 there is still backpressure. A block of the stream cache is attempted 3 times, each with all of that underneath, before its reads fail.
 
 ## Rate limiting
 
-API calls take a token from `rateLimiter`: 5 per second with a burst of 5 by default, to stay under the captcha wall. The CDN is not rate limited. Waiters are handed staggered reservations so they do not all wake at once; one that is cancelled while waiting gives its reservation back — kept, a cancelled search of fifty queued listings left the next interactive request ten seconds behind nobody. Pass one limiter to several clients to share a budget.
+API calls take a token from `rateLimiter`: 5 per second with a burst of 5 by default, to stay under the captcha wall. The CDN is not rate limited by the SDK; a caller that wants a bandwidth ceiling on downloads passes a `BandwidthLimiter` to `downloadTo` ([[Playback]]). Waiters are handed staggered reservations so they do not all wake at once; one that is cancelled while waiting gives its reservation back — kept, a cancelled search of fifty queued listings left the next interactive request ten seconds behind nobody. Pass one limiter to several clients to share a budget.
 
 ## Timeouts
 

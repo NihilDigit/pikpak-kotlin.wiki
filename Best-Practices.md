@@ -58,7 +58,7 @@ What works, learned mostly by building [Piko](https://github.com/NihilDigit/piko
 
 **Log `RangeAttempt`s, but only the interesting ones.** Pass `onRangeAttempt` and log attempts that failed or took more than a second to first byte, with the host. Skip `Cancelled` — players cancel constantly — and skip the fast `Complete` ones, which arrive by the dozen per second. That one line tells a slow host from a slow line from a throttled link.
 
-**Do not add host switching of your own.** The reader moves off a silent host within two seconds and tells the account; a wrapper that also reopens handles on slowness fights it.
+**Do not add host switching of your own.** The reader moves off a silent host within two seconds and off one measured four times slower than a sibling, and tells the account; a wrapper that also reopens handles on slowness fights it. Log `RangeAttempt.host` to see where reads went.
 
 ## Drive operations
 
@@ -79,5 +79,9 @@ What works, learned mostly by building [Piko](https://github.com/NihilDigit/piko
 ## Budgets
 
 **Leave the budgets alone on a good line; lower the account budget on a bad one.** On a line slower than about 0.8 MB/s × 16, more connections only make each slower and the slowest much slower: set `accountConnectionBudget` to roughly your bandwidth over 0.8 MB/s. Never raise it past 16 — the account then admits fewer, not more ([[Measurements]]).
+
+**Hold one `BandwidthLimiter` for the process** and pass it to every `downloadTo`, so the ceiling a user sets is a ceiling on the total. Change `bytesPerSecond` in place; there is no need to restart downloads.
+
+**Pick a root domain in the background, not on the first request.** Probe the four roots with `probeDomain` after start-up, compare `warmRequest` among the usable ones, and switch `client.domain` only for a clear margin; roots measured the same outside the evening peak, so switching on noise only churns.
 
 **Give the SDK its own HTTP clients.** Your app-wide client probably has ContentNegotiation and HttpRequestRetry, which break the CDN and compound the retries.

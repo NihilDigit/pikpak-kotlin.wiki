@@ -2,6 +2,22 @@
 
 What was removed or rewritten, and why. The reasons are the point: each of these is the kind of thing that comes back if nobody remembers why it went.
 
+## 1.1.0: edge hosts, root domains, a download ceiling
+
+Added, none of it breaking; every default keeps 1.0.0's behaviour except host steering, which only acts once it has measured a reason to:
+
+- **Edge-host steering** (`steerEdgeHosts`, on by default). A signed link is not bound to its host: the same path and signature work on any host of the link's family. The reader records each host's speed account-wide, sends reads off a host measured at least four times slower than a sibling, and lets background reads try an unmeasured sibling now and then so there is something to compare with. See [[Playback]] and [[Measurements]].
+- **Root domains** (`PikPakDomain`, `PikPakClient.domain`, a `var`). The API is reachable under four roots with the same tokens; the root can be switched while the client runs.
+- **`probeDomain`**: one unauthenticated round of requests to a root, returning whether PikPak's gateway is behind it and how long it took. See [[Getting Started]].
+- **`BandwidthLimiter`**, and `limiter` on `downloadTo`: a ceiling several downloads share, changeable while they run, paid per block before the block is requested. Playback never takes it.
+
+Considered and not done:
+
+- **Pinning API addresses.** A community list of addresses for `api-drive` and `user` was measured: the best was about 25 ms faster than what DNS returned, inside the noise; one address with a valid certificate served another service, and two did not answer. On a machine behind a fake-ip proxy a pinned address is either replaced by the proxy, which re-dials by SNI, or bypasses the user's routing rules. No gain and a way to break proxied setups.
+- **Several hosts serving one range at once.** Eight connections on one healthy host already fill the line (8.8 MB/s through the proxy measured); what was left to gain was avoiding a slow host, which steering does. The maintainer ruled it out for that reason.
+- **Choosing a root automatically.** No speed difference between roots was measured, so the SDK has nothing to choose on; the caller probes and decides.
+- **The region check.** `access.<root>` is a gate in PikPak's own clients, not in the API. The SDK never called it and does not; see [[Measurements]].
+
 ## 1.0.0: one cache, many readers
 
 The block cache, the workers and the read position used to be one object, `PikPakStreamReader`, so a cache had exactly one position. Both consumers built the same four things around that, independently and with the same constants: a tail prefetch at 512 KiB and `BLOCKING + 1` that bypassed the reader because `seekTo` cancelled the head fetches; a scheduler admitting two files at a time; a disk layer capturing bytes by reading them through a cursor; and a reader serving disk, tail and network in turn. Piko's proxy also had to cancel one HTTP request before serving the next, so an interleaved MP4 cancelled its own audio and video reads in turn. Now the cache is `BlockCache`, one per handle, and a stream is a cursor on it. The public constructor still builds a private cache, so a reader over a bare `RangeSource` behaves as before.

@@ -19,7 +19,7 @@ This wiki is the SDK's documentation beyond the README: how the pieces fit, what
 **Understanding it**
 
 - [[Architecture]] — the layers, the request pipeline and its invariants, and the known design debts
-- [[Measurements]] — connection limits, throughput, host behaviour, listing lag, all dated
+- [[Measurements]] — connection limits, throughput, edge hosts, root domains, listing lag, all dated
 - [[History]] — features that were removed and designs that were tried, so they are not tried again
 
 **Working on it**
@@ -32,4 +32,4 @@ This wiki is the SDK's documentation beyond the README: how the pieces fit, what
 
 ## Versions
 
-This wiki describes **1.0.0**. It is updated as part of every release; a page that disagrees with the code is a bug in the page.
+This wiki describes **1.1.0**. It is updated as part of every release; a page that disagrees with the code is a bug in the page.

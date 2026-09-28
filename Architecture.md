@@ -10,8 +10,8 @@
 ## Layers
 
 ```
-PikPakClient ─────────────── account state: session, captcha token, rate limiter,
-   │                          account gate, foreground count, host health, folder memo
+PikPakClient ─────────────── account state: session, captcha token, rate limiter, root domain,
+   │                          account gate, foreground count, host health and speeds, folder memo
    │
    ├── endpoints (extension functions, one file per domain)
    │       └── HttpEngine.request  ── JSON API: rate limit, headers, login on demand,
@@ -23,8 +23,9 @@ PikPakClient ─────────────── account state: sessio
            PikPakStreamReader → BlockCache → PikPakFileHandle → RangeReader → sendRaw
 ```
 
-- **`PikPakClient`** holds configuration and the state every file on the account shares. Its own API is small: `login`, `logout`, `prewarm`, `currentSession`/`sessionFlow`, `clearFolderIdCache`, `close`.
-- **`HttpEngine`** (internal) runs both pipelines over one retry loop. **`AuthApi`** (internal) owns the session ladder and the captcha signing.
+- **`PikPakClient`** holds configuration and the state every file on the account shares. Its own API is small: `login`, `logout`, `prewarm`, `currentSession`/`sessionFlow`, `domain`, `clearFolderIdCache`, `close`; `probeDomain` is an extension beside `PikPakDomain`.
+- **`HttpEngine`** (internal) runs both pipelines over one retry loop. The JSON pipeline moves the official API hosts under `domain` in one place, so endpoints keep naming `api-drive.mypikpak.com` and `user.mypikpak.com`; the CDN pipeline never rewrites a link's root.
+- **`HostHealth`** (internal) is the account's view of CDN edge hosts: which went silent, how fast each delivers, which sibling a link may be sent to. `RangeReader` asks it for every attempt's host and reports every attempt back. **`AuthApi`** (internal) owns the session ladder and the captcha signing.
 - **Endpoints** are grouped by API domain: `Endpoints.kt` (quota, listing, filters), `FolderEndpoints.kt`, `SearchEndpoint.kt`, `StarEndpoint.kt`, `EventEndpoint.kt`, `ShareEndpoint.kt`, `ArchiveEndpoint.kt`, `UserEndpoint.kt`, `TransferQuotaEndpoint.kt`, `UploadEndpoint.kt`, `CidEndpoint.kt`, `MagnetResolveEndpoint.kt`, `UrlOfflineEndpoint.kt`, `OfflinePruneEndpoint.kt`, `Tasks.kt`, `VariantEndpoint.kt`, `RangeStreamEndpoint.kt`, `RangeDownloadEndpoint.kt`.
 - **Playback** is described in [[Playback]].
 
@@ -39,6 +40,7 @@ Break one of these and something fails only under concurrency, only on one platf
 - **Gates are taken per file, then per account.** That bounds one file to its budget of account slots.
 - **A variant is chosen once and locked by `mediaId`.** `resolveVariant` is the only place that falls back to the original.
 - **The gcid is the identity of content; a file id is a cache of it.**
+- **A reroute never looks like a changed link.** Every refresh a reader performs is keyed on the link, not on the host an attempt went to; a sibling's failure sets the sibling aside and never reaches the link's refresh, which would otherwise mint for nothing or, handed the same link back, fail the read.
 - **The foreground count is re-synchronised until it agrees with the demand.** Several threads change it without a common lock, and a single check-then-set left the account's count wrong.
 
 ## Shape decisions

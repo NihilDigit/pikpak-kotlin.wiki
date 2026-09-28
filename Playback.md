@@ -11,7 +11,7 @@ BlockCache           256 KiB blocks, workers, prefetches, disk store    (one per
         │
 PikPakFileHandle     gcid identity, link minting, rebuilds              (one per file)
         │
-RangeReader          one signed link: gates, retries, host switching    (replaced on expiry)
+RangeReader          one signed link: gates, retries, host steering     (replaced on expiry)
         │
 streamRangeFromUrl   one HTTP range request on the CDN client
 ```
@@ -51,6 +51,14 @@ handle.close()
 - **A truncated body** resumes from the offset already delivered. The channel the caller reads is stitched across however many requests it took.
 - **A silent host.** A request that gets no response headers within **2 s** is abandoned for a fresh link, which PikPak signs for a host picked anew. The clock restarts whenever the HTTP layer receives and retries a 5xx or 429 — that host answered — so only complete silence counts. A body that goes silent for **3 s** once bytes were flowing is treated as a dropped connection and resumed.
 - **Host health, account-wide.** A silent host is recorded on the client for ten minutes, but only while some other host has answered in the last ten seconds: a dropped Wi-Fi silences every request at once, and recording those would blacklist the whole pool. A link any handle mints onto a recorded host is minted again, up to twice.
+- **Host steering** (`steerEdgeHosts`, on by default). A slow host answers promptly, so the silence check never fires, and re-minting keeps landing on the same few hosts ([[Measurements]]). But a link is not bound to its host: the same path and signature work on any host of its family (`dl-z01a-*` with `dl-z01a-*`, same root domain). So each attempt may go to a sibling host instead of the link's own:
+  - **Speed is recorded per host, account-wide**, from every attempt of every file that delivered at least 256 KiB, as the rate from its first byte to its last. A host's figure is the lower median of its recent samples (at least two, within ten minutes).
+  - **A read moves** when the link's host is at least **4×** slower than a sibling, or silent, and only to a sibling that has itself delivered on this account — the fastest one.
+  - **Background and read-ahead reads explore**: at most one attempt every **5 s** account-wide goes to a sibling with no figures yet, until three hosts of the family have them. Without this a single file never compares its host with anything. Reads at `BLOCKING_PRIORITY` and above never explore, since the sibling may be a slow one.
+  - **Candidates** are hosts this account's links have named, then a built-in list of hosts seen in 2026. A listed host is only a candidate: it is used as a destination only after it has delivered.
+  - **A sibling that fails** a rerouted attempt in any way — refused handshake, 403, 404, silence, an empty body — is left alone for ten minutes, and the read goes straight back to the link's own host. That failure is not counted against the read and does not refresh the link: it says nothing about the link.
+  - **Only this account's hosts are compared with each other**, so a slow line or a slow consumer slows every host alike and moves nothing.
+  - The link itself is never rewritten: expiry, refresh and rejection still concern the link, and `RangeAttempt.host` names where each attempt actually went. `steerEdgeHosts = false` keeps every attempt on the link's own host; silent-host avoidance stays.
 
 Every HTTP attempt can be observed through `onRangeAttempt` (on the handle, or `onAttempt` on a bare reader) as a `RangeAttempt`: offset, bytes, time to headers, time to first byte, bytes per 200 ms, the retries the HTTP layer made underneath, the host, and how it ended — `Complete`, `Expired`, `Throttled`, `Rejected`, `Failed`, or `Cancelled` when the reader stopped it because nobody wanted the rest. Most attempts a player makes end `Cancelled`; that is not a fault.
 
@@ -147,6 +155,25 @@ client.fileHandle(detail).use { it.downloadTo(dest, totalSize = detail.sizeBytes
 Blocks are fetched over `concurrency` connections (4 by default) and appended strictly in order, so the file is at every moment a valid prefix and its length is the progress: an interrupted download resumes from what is on disk and needs no bitmap. Only the writes are ordered — the fetches slide, so a slow block delays the write, not the next request. Cancelling is pausing. `concurrency = 1` is a single-connection download.
 
 `downloadTo` reads through `RangeSource` and nothing else, so it shares no blocks with the handle's cache or store: a file downloaded while it plays is fetched twice. See [[Architecture]].
+
+### A download ceiling
+
+```kotlin
+val limiter = BandwidthLimiter(bytesPerSecond = 512L * 1024)   // hold one for the process
+handle.downloadTo(dest, totalSize, limiter = limiter)
+limiter.bytesPerSecond = 2L * 1024 * 1024                      // applies at once
+limiter.bytesPerSecond = null                                  // no ceiling
+```
+
+Every download given the same limiter, and every connection of each, shares one ceiling. Only `downloadTo` takes it: streams, prefetches and size probes never do, so a limited download cannot slow what is playing.
+
+- **Paid per block, before the request.** A block waits for its budget with no connection open, then arrives at the line's speed. Throttling the body instead would hold connections open and nearly idle, which the CDN's socket timeout and the reader's own 3 s body-silence check both read as a dead connection. Over a few blocks the rate holds; within one block it does not. At a low ceiling a smaller `blockSize` makes the flow smoother.
+- **A token bucket that may go into debt.** A block is granted once the balance is not negative and takes its whole size, so a block larger than a second's budget still goes, and delays whoever comes next. Idle time earns at most one second of credit.
+- **In order.** Waiters are served in the order they asked, which is the order `downloadTo` issues blocks, so the block the file is waiting to append is never overtaken.
+- **Changes apply at once**, to a download already waiting too: it recomputes its wait against the new rate. `null` releases every waiter.
+- A block that fails and is fetched again is paid for again, so a flaky line stays under the ceiling rather than on it.
+
+`acquire(bytes)` is public, so the same class can pace a caller's own transfers, such as an upload source.
 
 ## A bare RangeReader
 

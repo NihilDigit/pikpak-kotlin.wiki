@@ -28,7 +28,38 @@ Consequences:
 
 ## Edge hosts
 
-**Fact, 2026-09-26.** Each link is signed for an edge host picked anew per mint (`dl-z01a-00xx`, `dl-a10b-xxxx`). A healthy host answers response headers in **300–500 ms**, cold ranges no slower than warm, with eight requests in flight. A host that stops answering does so for every request — a minute later the socket times out — and one that cuts transfers short does it again on retry. The first-response deadline of 2 s is four times the healthy worst case.
+**Fact, 2026-09-26.** Each link names an edge host picked per mint (`dl-z01a-00xx`, `dl-a10b-xxxx`). A healthy host answers response headers in **300–500 ms**, cold ranges no slower than warm, with eight requests in flight. A host that stops answering does so for every request — a minute later the socket times out — and one that cuts transfers short does it again on retry. The first-response deadline of 2 s is four times the healthy worst case.
+
+The 2026-09-28 measurements below ran on one Windows machine in two ways, each named where it matters: through a fake-ip TUN proxy (mihomo, Singapore exit), which re-dials every connection by its SNI, and **direct** on a China Telecom line in Hebei, by binding sockets to the physical interface and resolving over DNS-over-HTTPS. Both between 16:00 and 18:00 local time, outside the evening peak. `MirrorProbeTest` reproduces them ([[Development]]).
+
+**Fact, 2026-09-28. A link is not bound to its host.** The same path and query sent to another host of the link's family returned the same bytes (SHA-256 compared on a 64 KiB range): 20 of 26 `dl-z01a` hosts through the proxy, 21 direct; the rest failed the TLS handshake or reset the connection (`0059`–`0062` both ways, `0055` through the proxy only). A tampered signature got 403 on the link's own host, so the signature is checked — it just does not cover the host. A host of the other family (`dl-a10b`) answered 404, and several `dl-a10b` names presented expired or mismatched certificates. Changing only the root domain of a link's host (`dl-z01a-0044.mypikpak.net`) also served it: same addresses, same bytes.
+
+**Fact, 2026-09-28. Minting again does not reach the pool.** Twelve mints of one 1.4 GiB file named only four hosts, the same four in two runs (`dl-z01a-0014`, `-0042`, `-0044`, `-0046`). A slow host outside that set is never escaped by re-minting, nor one inside it reliably.
+
+**Fact, 2026-09-28. Host speed depends on the route, not only the host.** One connection, two passes in opposite order, 3 MiB per sample, capped at 6 s:
+
+| | Most hosts | `dl-z01a-0053`, `-0054` | Eight connections |
+| --- | --- | --- | --- |
+| Through the proxy | 18 hosts at 3.2–7.2 MB/s | 0.17 MB/s in both passes | 8.84 MB/s on a fast host, 1.28 MB/s on `0053` |
+| Direct | 0.03–0.14 MB/s | the two fastest (1.38 then 0.06, 0.27 then 0.07) | 0.69 MB/s on `0053`, 0.30 MB/s on `0041` |
+
+The two hosts slowest through the proxy were among the fastest direct. A list of good hosts written into a client would be wrong for someone; the comparison has to be made on the client's own line, which is what the reader's steering does. Single samples on the direct line swing by an order of magnitude, hence medians and a 4× margin before acting.
+
+**Fact, 2026-09-28. Steering, end to end.** Eight background reads of 1 MiB, through the proxy, on a link pinned to `dl-z01a-0053`: with steering off, 24–56 MiB in 60 s (0.38 and 0.93 MB/s in two runs), all from `0053`. With steering on, 96 MiB in 29.3 s (3.27 MB/s): 24 MiB from `0053` before moving, the rest from `0014` and `0015`. With the exploration interval at 10 s instead of 5 s, 42 MiB came from the slow host first and the 96 MiB took 47 s.
+
+## Root domains
+
+**Fact, 2026-09-28.** `api-drive` and `user` under `mypikpak.com`, `mypikpak.net`, `pikpak.me` and `pikpakdrive.com` all resolve (the last two through a CNAME to the apex) — to different addresses per root within one provider's range (`43.160.x`), while an edge host (`dl-z01a-0047`, `dl-a10b-0861`) resolves to the identical addresses under every root — and present a valid wildcard certificate for their own root. The same access token got identical quota, profile and file details under all four; a refresh-token exchange and a captcha refresh succeeded under `mypikpak.net`. A file detail fetched under a root hands out its link under that root. Unauthenticated, both hosts answer HTTP 401 with `error_code` 16 on every root. PikPak's web client lists exactly these four as its API roots.
+
+**Fact, 2026-09-28.** No speed difference between roots, either way: through the proxy, per-root samples on one host ran 3.2–5.8 MB/s with no root ahead in both rounds, and `probeDomain` found every root's warm request at 84–95 ms; direct, every root ran 0.02–0.07 MB/s. A difference would have to come from something on the path treating names or those addresses differently — plausible at the evening peak, not measured.
+
+## API addresses
+
+**Fact, 2026-09-28.** A community list of twelve addresses for `api-drive` and `user`, measured direct with the SNI of each host. Every address that answered presented a valid `*.mypikpak.com` certificate, but that was not enough: `8.222.208.40` served `user` and answered 404 for `api-drive` — another service behind the same certificate — and `149.129.129.1` and `149.129.132.58` did not accept a connection. Authenticated `about`, median of five fresh connections: `43.160.168.77`, the address DNS returned, 90 ms connect, 371 ms connect and TLS, 481 ms total; the best listed address, `8.210.96.68`, 55, 266 and 455 ms; the rest 673 ms to 4.6 s. Through the proxy the question has no answer: the proxy re-dials by SNI, so a connection to `1.1.1.1` with PikPak's SNI came back with PikPak's certificate.
+
+## The region check
+
+**Fact, 2026-09-28.** `https://access.<root>/access_controller/v1/area_accessible` answers `accessible: true` with the country for an address it accepts, and for one in mainland China `accessible: false` with a prompt ("PikPak is currently unable to provide services to users in Mainland China…"). PikPak's web client asks it on every route change, for all four roots at once, and shows its block page unless one answers accessible — or all fail, or none answers within five seconds, in which case it lets the user in. It is only that: from the direct line, which it reports as mainland China, the authenticated drive and user APIs, file details, `captcha/init` and ranged CDN reads all answered normally, with no region error anywhere. Password sign-in and a refresh-token exchange from such an address were not tried.
 
 ## Latency of API calls
 

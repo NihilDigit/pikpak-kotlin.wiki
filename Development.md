@@ -35,6 +35,9 @@ Opt-in measurements, each asserting nothing about speed:
 | `CdnNetworkProbeTest` | `PIKPAK_PROBE=1` | HTTP version, per-connection rate, concurrency cap, idle survival |
 | `MultiFileConcurrencyProbeTest` | `PIKPAK_MULTIFILE_PROBE=1` | The account-wide connection limit across files |
 | `HostAssignmentProbeTest` | `PIKPAK_HOST_PROBE=1` | Which edge hosts links land on, and their latency |
+| `MirrorProbeTest` | `PIKPAK_MIRROR_PROBE=1` | Swapping a link's host, per-host speed, the API address list, the four root domains, `probeDomain`, steering end to end. Local only: it runs on the session in `~/.piko` and reads without writing; `PIKPAK_MIRROR_PROBE_PHASES` picks from `hosts,api,roots,probe,steer,domain` (`domain` exchanges the refresh token) |
+
+Behind a fake-ip TUN proxy every connection is re-dialled by its SNI, so an address the test pins is silently replaced. `PIKPAK_PROBE_BIND=<address of the physical interface>` makes `MirrorProbeTest` bind its sockets to that interface and resolve over DNS-over-HTTPS, which is the only way to see the direct route from such a machine.
 
 Gradle skips a test whose inputs did not change even when the environment did; add `--rerun` when only variables moved. Tests must not hard-code a magnet of a copyrighted work: `TestFixtures.ARCH_ISO_MAGNET` is the shared input.
 
