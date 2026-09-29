@@ -37,7 +37,9 @@ The upload's create request with the hash and size supplied by the caller. It ca
 
 ## What it costs
 
-**Fact.** An instant upload moved neither `quota.usage` nor `quota.usageInTrash` across four readings (before, after create, after trash, after permanent delete): no storage is charged.
+**Fact, and a correction.** An instant upload takes its full size of storage. A single-file run once read no change in `quota.usage`, but `/drive/v1/about` lags a write by more than one file is worth; ten files of distinct content, 9.13 GiB created at once, moved `usage` by 9.13 GiB within 15 s and gave it all back within 15 s of a permanent delete (2026-09-11, `InstantCreateQuotaProbeTest`).
+
+**Fact (2026-09-29, free account).** An instant upload is not a cloud download: the daily count in `about.quotas.cloud_download` read the same before and after, and no task appeared. A create PikPak cannot serve from its index, answered PENDING and then deleted, is charged nothing.
 
 **Fact, and a correction (2026-09-24).** It is not free. Through `GET /vip/v1/quantity/list?type=transfer` on a premium account, an instant upload is charged **15 %** of the file's size against the monthly **upload** allowance — 4.6 GB drew 0.69 GB, 3.8 GB drew 0.57 GB — and content the account already held was charged the same as content it did not. An offline download is charged its full size against the **offline** allowance. With premium limits of 1 TiB upload and 40 TiB offline a month, the instant path costs about **six times** more per byte of content. It wins on latency for a file or two, not on a whole pack. `getTransferQuota` reports all of this; the SDK's requests count against the account, not the connected-apps share.
 
