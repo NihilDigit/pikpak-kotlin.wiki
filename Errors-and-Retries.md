@@ -22,7 +22,7 @@ Predicates on `PikPakException`: `isCaptchaRequired` and `isRefreshTokenInvalid`
 
 **401, once.** A token the server refuses before its own expiry sends the request through the login ladder again, passing over the refused token, and retries once. Concurrent 401s on the same token produce one re-authentication, the same way.
 
-**Range reads** add their own layer on top — expiry refresh, 503 waits, resuming truncated bodies, moving off silent and slow hosts — described in [[Playback]]. An attempt the reader sent to a sibling host that then fails, with a 403, a 404, a refused handshake or silence, is not a failure of the read: the sibling is set aside, the link is not refreshed, and the next attempt goes to the link's own host without counting against the read's attempts. A 503 there is still backpressure. A block of the stream cache is attempted 3 times, each with all of that underneath, before its reads fail.
+**Range reads** add their own layer on top — expiry refresh, 503 waits, resuming truncated bodies, moving off silent and slow hosts — described in [[Playback]]. An attempt the reader sent to a sibling host that then fails, with a 403, a 404, a refused handshake or silence, is not a failure of the read: the sibling is set aside, the link is not refreshed, and the next attempt goes to the link's own host without counting against the read's attempts. A 503 there is still backpressure. A block of the file cache is attempted 3 times, each with all of that underneath, before its reads fail. A download fails the same way and is not retried beyond that: calling `download` again is the retry, and it fetches only what the store does not hold yet.
 
 ## Rate limiting
 

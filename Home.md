@@ -10,7 +10,7 @@ This wiki is the SDK's documentation beyond the README: how the pieces fit, what
 
 - [[Getting Started]] — installing, building a client, sessions, errors
 - [[Best Practices]] — what works, learned building a real client on it, with the reasons
-- [[Playback]] — reading a file: range reads, handles, the block cache, streams, prefetch, disk caching
+- [[Playback]] — reading a file: range reads, handles, leases, the file cache, streams, prefetch, downloads, disk caching
 - [[Magnets and Instant Create]] — from a magnet to a playable file in about a second, without an offline task
 - [[Drive Operations]] — files, folders, trash, stars, search, shares, play history, archives
 - [[Uploads and Offline Tasks]] — resumable uploads, content hashes, offline downloads and pruning
@@ -32,4 +32,4 @@ This wiki is the SDK's documentation beyond the README: how the pieces fit, what
 
 ## Versions
 
-This wiki describes **1.2.0**. It is updated as part of every release; a page that disagrees with the code is a bug in the page.
+This wiki describes **2.0.0**. It is updated as part of every release; a page that disagrees with the code is a bug in the page.

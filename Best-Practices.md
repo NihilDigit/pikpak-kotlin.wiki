@@ -24,7 +24,7 @@ What works, learned mostly by building [Piko](https://github.com/NihilDigit/piko
 
 **Build handles from the detail you already have.** `client.fileHandle(detail, mediaId)` takes the first link from it, so the first read makes no detail request. Piko lists a folder, checks each candidate's variants with one `getFile`, and keeps that detail for five minutes — the link inside lasts far longer — so preparing a clip costs nothing more.
 
-**One handle per file, many streams on it.** Streams on one handle share the block cache, so a second stream for a seek, a second connection from the player, or a prefetch all read what the others fetched. A second handle for the same file starts from nothing. Close the handle when the file is done; closing a stream only gives up its position.
+**One handle and one cache per file, many streams on it.** Streams on one `PikPakFileCache` share its blocks, so a second stream for a seek, a second connection from the player, a prefetch or a download all read what the others fetched. A second cache for the same file starts from nothing. Close the cache and then the handle when the file is done; closing a stream only gives up its position.
 
 **Put a player behind a loopback HTTP proxy with one stream per request.** Players want a URL; the link expires and caps at eight connections, so give them `http://127.0.0.1/...` and serve each HTTP request from its own stream. Overlapping requests — mpv opening a new connection before closing the old one, an interleaved MP4 reading two places — then never cancel each other. Piko's proxy is `PikoMediaProxy` in its `shared/media/proxy`.
 
@@ -56,7 +56,11 @@ What works, learned mostly by building [Piko](https://github.com/NihilDigit/piko
 
 ## Keeping bytes across restarts
 
-**Store the start, not the stream.** A `BlockStore` is offered every block the handle fetches; keep only what makes the next start instant. Piko keeps the first seconds and the last 512 KiB of each clip slice, 300 MB least-recently-used, plus a small record of gcid, `mediaId`, length and slice position. A clip seen before then starts from disk with no API call at all — 0.25 s to playing — while the link for the rest is fetched in the background with `handle.prewarm()`.
+**Store the start, not the stream.** A `BlockStore` is offered every block the cache fetches; keep only what makes the next start instant. Piko keeps the first seconds and the last 512 KiB of each clip slice, 300 MB least-recently-used, plus a small record of gcid, `mediaId`, length and slice position. A clip seen before then starts from disk with no API call at all — 0.25 s to playing — while the link for the rest is fetched in the background with `handle.prewarm()`.
+
+**Download through the cache when the file is also played.** A download into a `DurableBlockStore` shares the cache with the streams, so nothing is fetched twice — on a free account's 20 GiB of downstream a day, that is the difference between one episode and two. Ask for the container's head and tail first, then the middle, and call `download` again after a failure rather than retrying inside: the store remembers what it holds. `downloadTo` is for a file nobody plays.
+
+**Size a lease budget from the free space.** On an account that leases, set `client.leaseBudget = LeaseBudget(limit - usage)` from `getQuota()` once at start-up, after sweeping the lease folder, so the sweep's leftovers are not counted as used. `about` trails writes by more than a lease lasts, so re-reading it while leases run measures nothing useful.
 
 ## Observing transfers
 

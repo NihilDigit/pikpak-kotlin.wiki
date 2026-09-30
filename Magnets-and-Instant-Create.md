@@ -47,7 +47,9 @@ The upload's create request with the hash and size supplied by the caller. It ca
 
 **Fact.** A signed link outlives the file object it came from — readable after trashing and after permanent deletion. Only tested immediately; how long it survives is unknown.
 
-**Shape.** The SDK leaves the file objects it creates in place. Keeping one makes a later refresh one request instead of two and a second playback skip resolution entirely; the drive fills up, and eviction is the caller's. A "lease" mode that deletes the object right after taking its link was measured to work and dropped: every refresh then costs a rebuild, and rclone's tracker reports the server's record of a deleted file's hash changing within the hour, which would make the rebuild unreliable exactly when it is needed. A caller that wants leases anyway gets every object reported through `PikPakFileHandle`'s `onObjectMinted`; see [[Playback]].
+**Shape.** By default the SDK leaves the file objects it creates in place. Keeping one makes a later refresh one request instead of two and a second playback skip resolution entirely; the drive fills up, and eviction is the caller's.
+
+Leases are the other choice, since 1.3.0: `leaseDetail` and `fileHandle(leased = true)` delete each object as soon as its link is in hand, and `LeaseBudget` bounds the storage the objects in between take ([[Playback]]). What they cost: every refresh after an expiry is a rebuild — an instant create, 15 % of the size from the upload allowance, and the size in storage until the delete lands. What they risk: an earlier version dropped the mode because rclone's tracker reports the server's record of a deleted file's hash changing within the hour, which would make the rebuild fail exactly when it is needed. That has not been measured; `LeaseRebuildProbeTest` does ([[Development]]). A caller that deletes objects its own way gets every one reported through `onObjectMinted`.
 
 ## Closed questions
 

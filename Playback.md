@@ -5,13 +5,13 @@ Reading a PikPak file at any offset, fast enough for a player, over links that e
 ## The stack
 
 ```
-PikPakStreamReader   a read position with a read-ahead window          (one per consumer)
+PikPakStreamReader   a read position with a read-ahead window              (one per consumer)
         │
-BlockCache           256 KiB blocks, workers, prefetches, disk store    (one per handle)
+PikPakFileCache      256 KiB blocks, workers, prefetches, downloads, store  (one per file)
         │
-PikPakFileHandle     gcid identity, link minting, rebuilds              (one per file)
+PikPakFileHandle     gcid identity, link minting, rebuilds, leases          (one per file)
         │
-RangeReader          one signed link: gates, retries, host steering     (replaced on expiry)
+RangeReader          one signed link: gates, retries, host steering         (replaced on expiry)
         │
 streamRangeFromUrl   one HTTP range request on the CDN client
 ```
@@ -25,7 +25,7 @@ interface RangeSource {
 }
 ```
 
-The stream reader and `downloadTo` take a `RangeSource` rather than a `RangeReader` because a handle retires its reader — on expiry and on rebuild — and anything holding the instance it was handed once would keep reading through one the handle has already replaced. Taking the interface means every read asks again.
+The file cache and `downloadTo` take a `RangeSource` rather than a `RangeReader` because a handle retires its reader — on expiry and on rebuild — and anything holding the instance it was handed once would keep reading through one the handle has already replaced. Taking the interface means every read asks again.
 
 **Priority decides who takes the next free slot, never who keeps one.** A slot is not taken back from a read already running, so the *length* of low-priority reads is what bounds how long a high-priority read waits. Measured on a saturated 50 Mbit/s line across eight connections: 1 MiB background requests made playback wait up to three seconds; halving them brought the worst wait under one.
 
@@ -33,10 +33,12 @@ The stream reader and `downloadTo` take a `RangeSource` rather than a `RangeRead
 
 ```kotlin
 val handle = client.fileHandle(detail, mediaId = null)       // or PikPakFileHandle(client, gcid, size, name, initialFileId = id)
-handle.openStream().use { stream ->
+val cache = handle.openCache()                                // one per file; see below
+cache.openStream().use { stream ->
     stream.seekTo(position)
     val n = stream.read(buffer, 0, buffer.size)               // at most one block per call; -1 at EOF
 }
+cache.close()
 handle.close()
 ```
 
@@ -74,12 +76,29 @@ Details the handle uses:
 - **Links are reused.** A reader's first link is the one already in hand while it is usable — one passed in from a detail the caller just fetched (`client.fileHandle(detail)`), or one the size probe minted a moment ago. Without it a transcode cost three detail lookups before its first byte.
 - **The variant is fixed** for the handle's life (`mediaId`, null for the original). Switching mid-file would change the bytes under offsets already read.
 - **A transcode's length** is not in the metadata and costs a one-byte range probe; it is kept per gcid and variant on the client, and can be passed in (`streamSize`).
-- **Leases.** `onObjectMinted` reports every file object the handle is done with — the initial one once a link has been minted from it, and every one a rebuild replaced — so a caller that creates objects only to mint links can delete them. `closeAndReport()` collects a report still owed; `close()` cannot, not being suspending.
+- **Objects it is done with.** `onObjectMinted` reports every file object the handle is done with — the initial one once a link has been minted from it, and every one a rebuild replaced — so a caller that creates objects only to mint links can delete them. A report still owed when the handle closes — a rebuild whose detail lookup then failed — is made in the client's background by `close()`; a client closed first leaves that object for the caller's sweep.
+- **Leases** (`leased = true`) do that deletion inside the SDK; see [Leases](#leases).
+- **`contentKey`** names what the handle reads — `gcid/mediaId`, `gcid/origin` for the original — and is the key a `BlockStore` files its blocks under.
 - **Two rebuilds may race** and orphan one file object. Serialising them would hold a lock across two round trips on the path that is already slow; the orphan is reported, not dropped.
 
-## Streams and the block cache
+### Leases
 
-Every stream opened on one handle shares one `BlockCache`: fixed 256 KiB blocks keyed by offset, least recently used evicted first, capped at 64 MiB, filled by up to 8 workers.
+A signed link outlives the file object that minted it, permanent deletion included ([[Magnets and Instant Create]]), so content can be read with no object left in the drive:
+
+```kotlin
+val detail = client.leaseDetail(resolvedFile, parentId = leaseFolder)     // create, read the detail, delete in the background
+val handle = client.fileHandle(detail, leased = true)                      // rebuilds are leased too
+client.leaseBudget = LeaseBudget(capacityBytes = freeBytes)                // once the free space is known
+```
+
+- An object takes its full size of storage from its create until its delete lands, and 15 % of it from the monthly upload allowance. `LeaseBudget` bounds the bytes held at once: a lease takes its size before the create and gives it back once the object is gone, so on a small account later leases wait for earlier deletes instead of failing. Waiters are served in order, and a file larger than the whole budget still goes through, alone.
+- A leased handle deletes every object it creates on a rebuild, in `parentId`, and reports it through `onObjectMinted` too.
+- Deletes run in the client's background. One still pending when the client closes is lost; the object waits in `parentId` for the caller's sweep.
+- **Open question.** A rebuild needs PikPak to still accept the gcid after every object holding it was deleted. rclone's tracker reports the server's record of a deleted file's hash changing within the hour; it has not been measured here. `LeaseRebuildProbeTest` measures it ([[Development]]).
+
+## The file cache
+
+`PikPakFileCache` holds the bytes of one file for everything reading it: fixed 256 KiB blocks keyed by offset, least recently used evicted first, capped at 64 MiB, filled by up to 8 workers. `handle.openCache(blockStore, coroutineContext)` builds one reading through the handle; `client.fileCache(source, size, storeKey, ...)` builds one over any `RangeSource`. The cache owns no link and the handle owns no bytes: until 2.0.0 the handle held the cache, and with it every stream.
 
 - **A stream is a cursor**: a position, a read-ahead window (32 MiB by default, `readAheadLimit` to lower it), and a role. Several can read at once. A player that opens a second connection to seek opens a second stream; an interleaved MP4 read in two places at once keeps both windows filling. Bytes one stream fetched are there for the other.
 - **Nothing is fetched until a stream reads.** A stream opened only to prefetch would otherwise pull a whole read-ahead from offset zero.
@@ -89,7 +108,7 @@ Every stream opened on one handle shares one `BlockCache`: fixed 256 KiB blocks 
 - **Failure is local.** A block that fails three times (each attempt already carrying RangeReader's own retries) fails the reads and prefetches waiting on it, and nothing else. The next read of it tries once more before reporting. The stream stays usable.
 - **Memory.** Blocks inside any window are not evicted, which is why the cap must clear one window plus every block the workers can hold. Several streams can together cover more than the cap; then the block a stream is stopped on may evict the one needed last — the cached block farthest ahead of its stream.
 
-`wastedBytes` counts blocks evicted before anyone read them. A read that waits says read-ahead was too shallow; this is the only signal that it was too deep.
+`wastedBytes` counts blocks evicted before anyone read them. A read that waits says read-ahead was too shallow; this is the only signal that it was too deep. `deliveredBytes` counts what the CDN handed over for every stream, prefetch and download on the cache: one number for the file.
 
 ### Priorities
 
@@ -111,10 +130,12 @@ Every stream opened on one handle shares one `BlockCache`: fixed 256 KiB blocks 
 
 A stream is `FOREGROUND` (what the user is watching) or `BACKGROUND` (warmed for later). Changing the role keeps the cache. While the account has any foreground demand, a file with none of its own keeps at most **two** requests in flight, each a single block: priority cannot take back a slot a background read holds, so bounding the background reads is what bounds playback's wait.
 
+A foreground stream counts as foreground demand while a read is parked on it and for **5 s** after its last read or seek. A paused player, or one sitting on a full buffer, stops reading; before 2.0.0 it held every background file on the account at two requests for as long as its stream stayed open. When it reads again it counts again at once, and what the background holds by then is at most two single blocks. A foreground prefetch counts while it runs.
+
 ### Prefetching
 
 ```kotlin
-val job = handle.prefetch(listOf(0L until headBytes), StreamRole.FOREGROUND)   // no stream needed
+val job = cache.prefetch(listOf(0L until headBytes), StreamRole.FOREGROUND)    // no stream needed
 stream.prefetch(listOf(size - 512 * 1024 until size), PikPakStreamReader.INDEX_PRIORITY)
 job.await()      // completes when cached, fails if a block cannot be fetched
 job.cancel()     // withdraws the request; fetches only it wanted are cancelled
@@ -125,7 +146,7 @@ A prefetch fetches ranges without a read position, so a later seek does not canc
 ### Keeping blocks on disk
 
 ```kotlin
-PikPakFileHandle(..., blockStore = myStore)            // or client.fileHandle(detail, blockStore = myStore)
+val cache = handle.openCache(blockStore = myStore)
 
 interface BlockStore {
     suspend fun read(file: String, offset: Long, length: Int): ByteArray?
@@ -133,7 +154,28 @@ interface BlockStore {
 }
 ```
 
-The handle asks the store before the network and offers it every block the network delivered. What to keep and for how long is the store's decision — the SDK still writes nothing to disk on its own. `file` names content, not a file object (`gcid/mediaId`), so a store hit survives a new file object and a new link. Reads run on the workers, so a slow store slows the stream; writes go through a queue of 16 blocks and are dropped when it is full, so a slow disk misses offers instead of filling memory. A store that throws is treated as holding nothing.
+The cache asks the store before the network and offers it every block the network delivered. What to keep and for how long is the store's decision — the SDK still writes nothing to disk on its own. `file` names content, not a file object (the handle's `contentKey`), so a store hit survives a new file object and a new link. Reads run on the workers, so a slow store slows the stream; writes go through a queue of 16 blocks and are dropped when it is full, so a slow disk misses offers instead of filling memory. A store that throws is treated as holding nothing.
+
+### Downloading through the cache
+
+```kotlin
+interface DurableBlockStore : BlockStore {
+    suspend fun missing(file: String, ranges: List<LongRange>): List<LongRange>
+}
+
+val cache = handle.openCache(blockStore = myDurableStore)
+cache.download(listOf(0L until head, size - tail until size, head until size - tail)).await()
+```
+
+A download is a prefetch whose blocks must end up in the store. It is how to keep a file that is also played: a block a stream already has in memory is written from there, a block the download wrote is what a stream reads next, and nothing is fetched twice. `downloadTo` below cannot do that.
+
+- **What the store holds is skipped.** `missing` is asked once per call, so calling `download` again after a failure, a cancellation or a restart continues where the store left off.
+- **Order.** Blocks are fetched in the order the ranges give them — a container's head and index first, then the middle.
+- **Written, then done.** Each block's write is awaited on the worker that fetched it, so a disk that cannot keep up slows the download instead of filling memory, and the job completes only once every block is held. Blocks only a download wants are not kept in memory, so a whole film going to disk does not churn what the streams read from.
+- **Failure.** A block that cannot be fetched (after the retries every read carries) or cannot be written fails the job, and only the job: readers keep the bytes. Retrying is the caller's — call again.
+- **Priority.** A background download by default. While anything on the account is watched, the file being downloaded included, a download keeps at most two requests in flight, each a single block; otherwise it fetches two blocks per request, like a settled stream. A download never counts as foreground demand itself.
+
+The store's side of the contract is stricter than a `BlockStore`'s: `write` returning means the block is held, and a block that cannot be kept makes it throw; `read` returns only held blocks, so a store that preallocates its file must not hand back the zeros of a block never written; a block reported held must survive a crash, which for a file with a bitmap means fsync before the bitmap. Writes arrive at 256 KiB boundaries (the last block shorter), from several coroutines at once.
 
 ## Transcoded variants
 
@@ -155,9 +197,11 @@ handle.variants()                                                     // what Pi
 client.fileHandle(detail).use { it.downloadTo(dest, totalSize = detail.sizeBytes) }
 ```
 
+For the plain file whose length is its progress. A file that is also played goes through [the cache](#downloading-through-the-cache) instead.
+
 Blocks are fetched over `concurrency` connections (4 by default) and appended strictly in order, so the file is at every moment a valid prefix and its length is the progress: an interrupted download resumes from what is on disk and needs no bitmap. Only the writes are ordered — the fetches slide, so a slow block delays the write, not the next request. Cancelling is pausing. `concurrency = 1` is a single-connection download.
 
-`downloadTo` reads through `RangeSource` and nothing else, so it shares no blocks with the handle's cache or store: a file downloaded while it plays is fetched twice. See [[Architecture]].
+`downloadTo` reads through `RangeSource` and nothing else, so it shares no blocks with a file cache or its store: a file downloaded this way while it plays is fetched twice.
 
 ### A download ceiling
 
@@ -168,7 +212,7 @@ limiter.bytesPerSecond = 2L * 1024 * 1024                      // applies at onc
 limiter.bytesPerSecond = null                                  // no ceiling
 ```
 
-Every download given the same limiter, and every connection of each, shares one ceiling. Only `downloadTo` takes it: streams, prefetches and size probes never do, so a limited download cannot slow what is playing.
+Every download given the same limiter, and every connection of each, shares one ceiling. Only `downloadTo` takes it: streams, prefetches, cache downloads and size probes never do, so a limited download cannot slow what is playing.
 
 - **Paid per block, before the request.** A block waits for its budget with no connection open, then arrives at the line's speed. Throttling the body instead would hold connections open and nearly idle, which the CDN's socket timeout and the reader's own 3 s body-silence check both read as a dead connection. Over a few blocks the rate holds; within one block it does not. At a low ceiling a smaller `blockSize` makes the flow smoother.
 - **A token bucket that may go into debt.** A block is granted once the balance is not negative and takes its whole size, so a block larger than a second's budget still goes, and delays whoever comes next. Idle time earns at most one second of credit.

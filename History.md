@@ -2,6 +2,28 @@
 
 What was removed or rewritten, and why. The reasons are the point: each of these is the kind of thing that comes back if nobody remembers why it went.
 
+## 2.0.0: the cache leaves the handle
+
+Breaking, on purpose, with its only two consumers (Piko and Animeko) moving in step.
+
+- **`PikPakFileCache`.** The block cache used to belong to `PikPakFileHandle`, which made the handle carry the file's identity, its links and its bytes at once ([[Architecture]], review item 4), and every new thing done with the bytes had to go through the object minting links. Now `handle.openCache(blockStore, coroutineContext)` or `client.fileCache(source, size, storeKey, ...)` builds the cache, and streams, prefetches and downloads are opened on it.
+- **Downloads through the cache.** `PikPakFileCache.download(ranges)` into a `DurableBlockStore`: the store's held blocks are skipped, blocks are fetched in the order asked and written before the job completes, and blocks a stream has in memory are written from there. Built for Animeko, whose cache engine fetched each block a second time when an episode was downloaded while it played — through its own piece fetcher, beside the player's reader — and on a free account's 20 GiB of downstream a day that doubles what an episode costs. The store stays the caller's: the SDK still writes nothing to disk itself, and a sparse file with a bitmap is a few hundred lines any caller can own. See [[Playback]].
+- **A download on a watched account keeps to two single-block requests**, the file being played included. The file's own stream would otherwise queue behind eight download requests it cannot take back.
+- **A foreground stream counts as foreground for 5 s after its last read**, not for as long as it is open. A paused player held every background file on the account at two requests; Animeko worked around it by closing its cloud stream after 5 s idle and reopening it on the next read.
+- **`close()` makes the report a handle still owes**, in the client's background. `closeAndReport()` existed because `close()` could not suspend, and a caller that used the wrong one stranded a leased object; Animeko's engine carried a retire path just to call the right one.
+- **`contentKey`** is public: the key a store files a handle's blocks under, which a caller now passes to `fileCache` itself.
+
+| Removed | Why | Instead |
+| --- | --- | --- |
+| `PikPakFileHandle.openStream`, `.prefetch` | The cache left the handle | `handle.openCache()`, then `openStream` / `prefetch` on it |
+| `blockStore`, `coroutineContext` on `PikPakFileHandle` and `fileHandle` | Configured the cache | `openCache(blockStore, coroutineContext)` |
+| `PikPakFileHandle.closeAndReport` | `close()` makes the report | `close()` |
+| `PikPakStreamReader(source, size, ...)` public constructor | A private cache per reader is the shape 1.0.0 moved away from; the one remaining use was a reader over a bare source | `client.fileCache(source, size).openStream()` |
+
+## 1.3.0: leases, account tier
+
+Added, not breaking: `leaseDetail`, `fileHandle(leased = true)` and `LeaseBudget` ([[Playback]]); the daily cloud-download count and the account tier on `getQuota` and `getTransferQuota`; `gcidByCid` sampling helpers and a gcid's thumbnail URL. The lease mode an earlier version had dropped came back without the rebuild risk being measured; see [[Magnets and Instant Create]].
+
 ## 1.2.0: urgent reads
 
 Added, not breaking:
@@ -102,6 +124,6 @@ An early handle made the caller supply "find this content again", because only A
 
 ## Never ported
 
-- Animeko's **`DownloadScheduler`** ("at most two downloads, yield to playback"). The two-level budget with priority replaces it at the right granularity: connections are the scarce resource, not downloaders.
+- Animeko's **`DownloadScheduler`** ("at most two downloads, yield to playback"). The two-level budget with priority replaces it at the right granularity: connections are the scarce resource, not downloaders. Animeko's PikPak engine brought one back beside its own piece fetcher; with downloads in the cache it can go again.
 - **Episode matching** (`TorrentFileLabel`) — matching Bangumi episodes to file names is not PikPak's business.
 - **Adaptive connection counts.** See [[Measurements]].

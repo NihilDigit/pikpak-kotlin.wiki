@@ -20,7 +20,7 @@ PikPakClient ─────────────── account state: sessio
    │                                  401/403 → UrlExpiredException, live body
    │
    └── playback
-           PikPakStreamReader → BlockCache → PikPakFileHandle → RangeReader → sendRaw
+           PikPakStreamReader → PikPakFileCache → PikPakFileHandle → RangeReader → sendRaw
 ```
 
 - **`PikPakClient`** holds configuration and the state every file on the account shares. Its own API is small: `login`, `logout`, `prewarm`, `currentSession`/`sessionFlow`, `domain`, `clearFolderIdCache`, `close`; `probeDomain` is an extension beside `PikPakDomain`.
@@ -54,10 +54,10 @@ Break one of these and something fails only under concurrency, only on one platf
 
 A full read of the SDK (every source file, four areas in parallel) produced 78 findings. The bugs, dead APIs and wrong documentation were fixed in 1.0.0 — see [[History]] for what was removed. What remains are shapes that work but are known to be wrong, in order of how much they cost:
 
-1. **`downloadTo` is a second scheduler.** It fans out over `RangeSource` with its own sliding window and shares nothing with the handle's block cache or `BlockStore`, so a file downloaded while it plays is fetched twice, the two competing only through priority. The right shape is a sequential background cursor on the handle's cache with an in-order sink.
+1. ~~**`downloadTo` is a second scheduler.**~~ Settled in 2.0.0, differently from what this item proposed. It suggested a sequential background cursor on the cache with an in-order sink; what shipped is a download as a warm whose blocks must reach a `DurableBlockStore`. An in-order sink cannot take the blocks a player fetches out of order — the head, then the index at the tail, then wherever it seeks — so it would either drop them or hold them in memory, and the file would still be fetched twice. A store keyed by block takes them as they come. `downloadTo` stays for a caller who wants the plain file whose length is its progress.
 2. **Two overlapping file models.** `FileStat` (listings) and `FileDetail` (`getFile`) repeat about ten fields and neither is a superset: a detail cannot say whether it is starred, a listing has no links. Callers refetch to cross over. One model with optional links and variants, or a shared interface, would end that.
 3. **Pagination is written per endpoint.** Each listing loop is its own `do { page } while (token)`, parameter order differs between `listFilesPaged` and `listMyShares`, and nothing guards a token that repeats — which matters because at least one filter (`system_tag`) is known to make the server ignore the page size. One internal pager would fix all of them.
-4. **`PikPakFileHandle` carries three jobs** — the gcid identity and rebuild ladder, link minting with host avoidance, and ownership of the block cache. They are coupled only by sharing the file. If it grows again, the cache ownership is the part to split out.
+4. ~~**`PikPakFileHandle` carries three jobs**~~ — the gcid identity and rebuild ladder, link minting with host avoidance, and ownership of the block cache. Split in 2.0.0, when downloads would have grown it again: the cache is `PikPakFileCache`, reading through the handle as any `RangeSource`.
 5. **One captcha token for every action.** `captcha/init` is asked per action, but the client keeps one token and reuses it across actions. It has always been accepted; if the server ever binds tokens to actions, the token and its refresh have to be keyed by action.
 
 Two more from the review were breaking and went into 1.0.0 rather than wait for 2.0: the task record is `DriveTask` (it was `OfflineTask`, a name from the first task type the SDK read), and every gcid the SDK hands out is upper case (local hashing used to produce lower case, so a stored hash compared with `==` against a listing read as different content).
