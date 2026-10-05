@@ -47,6 +47,22 @@ The two hosts slowest through the proxy were among the fastest direct. A list of
 
 **Fact, 2026-09-28. Steering, end to end.** Eight background reads of 1 MiB, through the proxy, on a link pinned to `dl-z01a-0053`: with steering off, 24–56 MiB in 60 s (0.38 and 0.93 MB/s in two runs), all from `0053`. With steering on, 96 MiB in 29.3 s (3.27 MB/s): 24 MiB from `0053` before moving, the rest from `0014` and `0015`. With the exploration interval at 10 s instead of 5 s, 42 MiB came from the slow host first and the 96 MiB took 47 s.
 
+The 2026-10-05 measurements below ran on the same machine and line, direct in the same way, between 21:00 and 23:00 local time, the evening peak.
+
+**Fact, 2026-10-05. On the direct line the handshake is the wait, not the host.** TCP connect to a `dl-z01a` host took 0.37 s, one round trip. The TLS handshake after it took 0.8–5 s, and a new connection got its first byte after 1.4–5.8 s with eight opened at once, two in sixteen under 2 s. A pooled connection on the same host answered in 0.4 s. Each connection then carried 20–60 KB/s whether new or pooled, about 250 KB/s for eight. A fixed 2 s first-response deadline cut off most new connections there; see the deadline entry below.
+
+**Fact, 2026-10-05. The deadline, end to end.** 6 MiB in 256 KiB blocks, eight concurrent reads, direct. With the fixed 2 s deadline (2.0.0), two runs: 3.75 MiB delivered in 49 s and 42 s, 72–77 of about 90 attempts cut off, 9 of 24 blocks failed, 12 hosts tried. With the deadline fitted to the line: all 6 MiB in 24 s (256 KB/s), 3 of 27 attempts cut off, none failed, one host. Through the proxy, 16 MiB took 1.9–2.4 s with either and no attempt failed.
+
+**Fact, 2026-10-05.** The edge hosts serve the same signed link over plain HTTP on port 80. Direct, first byte after 0.75 s against 2–6 s over HTTPS, and the same 35 KB/s per connection either way. None of the hosts has an AAAA record, an HTTPS record or an `alt-svc` header: no IPv6, ECH or HTTP/3 to try.
+
+**Fact, 2026-10-05. The other family serves a link after a redirect.** The path and query of a `dl-z01a` link sent to `dl-a10b-0860.mypikpak.net` (or `.com`) answered 302 to another `dl-a10b` host, path unchanged, which returned the same bytes as the link's own host (MD5 on five 64 KiB ranges). This replaces the 404 of 2026-09-28. Two of the first requests came back with an empty body, status not recorded; the next eleven were all 206. Direct, in alternation in one window, one connection carried 48–87 KB/s from `dl-a10b` against 33–61 KB/s from `dl-z01a`.
+
+## WebDAV
+
+**Fact, 2026-10-05.** The settings live under `https://api-dav.<root>/webdav/v1` (`applications`, `toggle-enable`, `application`, `renew-password`), on all four roots, and accept the drive API's access token. A premium account had WebDAV on with one client; a free account had it off, and the web client only offers it to premium. Changes that are declined answer 200 with `"success": false`.
+
+**Fact, 2026-10-05.** Applications connect to `dav.pikpak.ai`, or `dav.mypikpak.com` as the alternative, both in Tencent Cloud Singapore: direct, 0.09 s to connect and 0.3 s to the end of TLS. Reading a file there answers 302 to a signed link on `dl-a10b-*.mypikpak.net`, with "optimized for media playback" on, so the bytes still come from the edge hosts and not over that faster route.
+
 ## Root domains
 
 **Fact, 2026-09-28.** `api-drive` and `user` under `mypikpak.com`, `mypikpak.net`, `pikpak.me` and `pikpakdrive.com` all resolve (the last two through a CNAME to the apex) — to different addresses per root within one provider's range (`43.160.x`), while an edge host (`dl-z01a-0047`, `dl-a10b-0861`) resolves to the identical addresses under every root — and present a valid wildcard certificate for their own root. The same access token got identical quota, profile and file details under all four; a refresh-token exchange and a captcha refresh succeeded under `mypikpak.net`. A file detail fetched under a root hands out its link under that root. Unauthenticated, both hosts answer HTTP 401 with `error_code` 16 on every root. PikPak's web client lists exactly these four as its API roots.
