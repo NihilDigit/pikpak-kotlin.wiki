@@ -2,6 +2,15 @@
 
 What was removed or rewritten, and why. The reasons are the point: each of these is the kind of thing that comes back if nobody remembers why it went.
 
+## 2.1.0: a deadline that follows the line, WebDAV
+
+Not breaking.
+
+- **The first-response deadline is no longer a fixed 2 s.** It was set at four times the 300–500 ms a healthy host took on the line it was measured on. On a direct line from mainland China a new connection's TLS handshake alone takes 1–5 s, so the deadline cut off most new connections, marked their hosts silent, and the host change after each opened another connection it cut off in turn: a user's player got 95 KB/s from a file that needs 400. It is now fitted to the account's own waits ([[Playback]]). A fixed value, whatever it is, is right for one line.
+- **Leaving a silent host no longer mints a link when a measured sibling can take the read.** On a leased handle each mint is an instant create charged 15 % of the file's size; the same log had 59 in ten minutes for one 594 MB file. A failed mint is not retried by every read at once: with the network down there were 62 detail lookups in 16 s.
+- **A leased handle no longer looks up the object it deleted**, which was a sure 404 before every create, nor deletes the object of `leaseDetail` a second time.
+- **WebDAV settings**: `getWebDav`, `setWebDavEnabled` and the client calls ([[Drive Operations]]).
+
 ## 2.0.0: the cache leaves the handle
 
 Breaking, on purpose, with its only two consumers (Piko and Animeko) moving in step.

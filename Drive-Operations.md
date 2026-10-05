@@ -12,6 +12,21 @@ client.getUserProfile()       // nickname, avatar, contact details masked by the
 
 Membership is read off `getTransferQuota`, which carries the tier and its expiry beside the allowances.
 
+## WebDAV
+
+```kotlin
+val dav = client.getWebDav()                    // the switch, isPremium, and the clients with their logins
+client.setWebDavEnabled(true)                   // account-wide; throws on a free account
+val added = client.createWebDavClient("Laptop") // the server generates the login
+client.updateWebDavClient(added, readOnly = true, optimizedForMediaPlay = true, maxEntriesInResponse = 5000)
+val renewed = client.renewWebDavPassword(added) // the old password stops working
+client.deleteWebDavClient(renewed)
+```
+
+Applications connect to `WebDav.ENDPOINT` (`dav.pikpak.ai`) or `WebDav.ALTERNATIVE_ENDPOINT` (`dav.mypikpak.com`) with a client's username and password over Basic auth, on HTTP or HTTPS. WebDAV is a premium feature and read-only: PikPak rejects PUT. Reading a file there is a redirect to a signed link on an edge host, so it is no faster a route for the bytes than `getFile` ([[Measurements]]).
+
+`updateWebDavClient` sends only what is given. It, `deleteWebDavClient` and `renewWebDavPassword` name the client by its current login, so they take the `WebDavClient` whole; after a renew, use the one it returns. A change PikPak declines answers 200 with `"success": false`, which these turn into a `PikPakException`. The settings live on `api-dav.<root>` and follow `client.domain` like the drive API.
+
 ## Listing and finding folders
 
 ```kotlin

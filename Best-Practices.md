@@ -64,9 +64,9 @@ What works, learned mostly by building [Piko](https://github.com/NihilDigit/piko
 
 ## Observing transfers
 
-**Log `RangeAttempt`s, but only the interesting ones.** Pass `onRangeAttempt` and log attempts that failed or took more than a second to first byte, with the host. Skip `Cancelled` — players cancel constantly — and skip the fast `Complete` ones, which arrive by the dozen per second. That one line tells a slow host from a slow line from a throttled link.
+**Log `RangeAttempt`s, but only the interesting ones, and sum up the rest.** Pass `onRangeAttempt` and log attempts that failed or took more than a second to first byte, with the host. Skip `Cancelled` — players cancel constantly — and skip the fast `Complete` ones, which arrive by the dozen per second. That one line tells a slow host from a slow line from a throttled link. Also count every attempt into a periodic summary — requests, bytes, first-byte times — since the slow ones alone mislead: a log of only those reads as if every request that got through barely did, and the fast majority that carried the bytes never shows. Piko writes one every ten seconds.
 
-**Do not add host switching of your own.** The reader moves off a silent host within two seconds and off one measured four times slower than a sibling, and tells the account; a wrapper that also reopens handles on slowness fights it. Log `RangeAttempt.host` to see where reads went.
+**Do not add host switching of your own.** The reader moves off a silent host within the first-response deadline and off one measured four times slower than a sibling, and tells the account; a wrapper that also reopens handles on slowness fights it. Nor a deadline of your own under the reader's, which reaches 10 s on a slow line: a player or proxy timeout shorter than that gives up while the reader is still on its way to another host. Log `RangeAttempt.host` to see where reads went.
 
 ## Drive operations
 
