@@ -5,7 +5,7 @@
 ```kotlin
 repositories { mavenCentral() }
 dependencies {
-    implementation("io.github.nihildigit:pikpak-kotlin:2.1.0")
+    implementation("io.github.nihildigit:pikpak-kotlin:2.2.0")
     implementation("io.ktor:ktor-client-core:<your-ktor-version>")
     implementation("io.ktor:ktor-client-okhttp:<your-ktor-version>")   // or -darwin on iOS, or any engine
 }
@@ -71,7 +71,7 @@ A client you pass must not install **ContentNegotiation** (it adds an `Accept: a
 
 | Parameter | Default | Meaning |
 | --- | --- | --- |
-| `rateLimiter` | 5 per second, burst 5 | API calls only; the CDN is not rate limited. Share one instance across clients to share a budget. |
+| `rateLimiter` | 20 per second, burst 24 (`RateLimiter.default()`) | API calls only; the CDN is not rate limited. Supports `withApiPriority(priority)` queue preemption. Share one instance across clients to share a budget. |
 | `retryPolicy` | 3 attempts, 200 ms doubling to at most 5 s, no jitter | See [[Errors and Retries]]. |
 | `connectionBudget` | 8 | Connections one file reads over. The CDN refuses a ninth on one link. |
 | `accountConnectionBudget` | 16 | Connections across every file of the account. See [[Measurements]] before raising it. |
