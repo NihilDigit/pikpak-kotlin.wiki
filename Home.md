@@ -32,4 +32,4 @@ This wiki is the SDK's documentation beyond the README: how the pieces fit, what
 
 ## Versions
 
-This wiki describes **2.2.0**. It is updated as part of every release; a page that disagrees with the code is a bug in the page.
+This wiki describes **2.3.0**. It is updated as part of every release; a page that disagrees with the code is a bug in the page.

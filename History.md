@@ -2,6 +2,16 @@
 
 What was removed or rewritten, and why. The reasons are the point: each of these is the kind of thing that comes back if nobody remembers why it went.
 
+## 2.3.0: fresh uploads, API concurrency, playback recovery
+
+Not breaking.
+
+- **Fresh upload sessions skip the OSS part listing.** Before any parts have been sent, `continueUpload(session, open = ::openSourceAt, freshSession = true)` starts with an empty part map; `upload()` uses this automatically. Resumed sessions still list existing parts. The original three-argument overload delegates with `freshSession = false` and remains for binary compatibility and trailing-lambda calls; the new four-argument overload requires the flag explicitly. See [[Uploads and Offline Tasks]].
+- **Pruning reports IDs as well as paths.** `PruneResult.deletedIds` contains the file and folder IDs submitted for permanent deletion, without enumerating descendants of a deleted folder. `touchedFolderIds` contains their parent folders so callers can invalidate listings. Both sets default to empty.
+- **The default API budget is 20 calls per second with a burst of 24**, through `RateLimiter.default()`. `RateLimiter()` still means 5 per second with a burst of 5; `RateLimiter(64, 60.0)` is an optional caller-selected budget, not a default or a guaranteed server allowance. Separately, the OkHttp API client allows 64 concurrent requests per host and 128 total, retaining HTTP/2 negotiation; Darwin configures the per-host connection cap on Apple platforms. The CDN client remains tuned to the account connection budget. See [[Getting Started]].
+- **Cold connections get handshake time without lengthening body-silence waits.** Once any host has a warm pooled connection, a cold host gets twice the normal first-response deadline, bounded by 5 and 10 seconds. Body silence has its own priority-sensitive limit: 2 seconds for `BLOCKING_PRIORITY` and above, otherwise 3 seconds, adapting to three times the recent header median when that median is at least one second, up to 10 seconds. Bytes already delivered survive a switch; stalled attempts count as rate samples even below 256 KiB. A body dripping below 24 KiB/s can yield after the body-silence interval when a healthy sibling has been measured in the same cluster, and a known-silent host can yield to an observed usable sibling before it has enough complete rate samples. See [[Playback]].
+- **Non-durable prefetches can span two adjacent 256 KiB blocks** (`maxSpan = 2`) when the account is not hungry. Under account pressure they remain single-block requests, bounding how long background warming holds a playback slot.
+
 ## 2.2.0: streaming multi-slot fetches, transfer scheduler, pooled connection reuse, flat drive indexing
 
 Added, not breaking (recompilation required for JVM callers of `PikPakClient` or `ResolvedFile.copy` due to new optional parameters):

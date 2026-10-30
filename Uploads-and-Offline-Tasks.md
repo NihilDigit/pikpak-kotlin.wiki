@@ -41,6 +41,10 @@ client.cancelUpload(session)                                         // to give 
 - The session's OSS credentials expire **12 hours** after the start. Past that the upload can only be cancelled; OSS refuses with 403, which reaches the caller as `UrlExpiredException`.
 - `continueUpload` asks OSS which parts arrived and sends the rest. A session saved after one part was finished by another JVM, and the file read back byte for byte.
 
+For a session just returned by `startUpload`, before any parts have been sent, `continueUpload(session, open = ::openSourceAt, freshSession = true)` skips the OSS part-list GET and starts with an empty part map. `upload()` uses this path automatically. Never set it when resuming a session that may already hold parts.
+
+The original three-argument overload remains unchanged for binary compatibility and trailing-lambda calls. It delegates with `freshSession = false`; the new four-argument overload requires the flag explicitly.
+
 The session holds live OSS credentials: keep it where the account's session is kept, not in logs.
 
 ### When the answer is lost
@@ -80,3 +84,5 @@ A magnet always downloads whole; there is no file-selection field. `pruneOffline
 **Fact (2026-09-24).** The output is laid out as `resolveMagnet` reports the paths: a torrent with one root folder becomes a folder of that name holding the same relative paths, subfolders included; a single-file torrent becomes the file itself. A torrent with several top-level entries was not observed. PikPak drops some files on its own — an AV release that resolved to five files, two of them advertising `.txt` and `.html`, landed as three; images were kept — so a kept path with no file comes back in `missing`, not as an error.
 
 A folder with nothing to keep is deleted whole without being listed, so pruning a pack to one episode costs one listing per level on the kept path. A single-file torrent's file is kept whenever `keep` is not empty: it is the only path, and PikPak may have renamed it to "name(1)" beside an existing file, which a name match would have deleted.
+
+`PruneResult.deleted` reports removed relative paths and `missing` reports requested paths absent from the output. `deletedIds` reports the file and folder IDs submitted for permanent deletion; deleting a whole folder does not enumerate its descendants. `touchedFolderIds` reports the parent folders from which those entries were removed, for invalidating a caller's folder listings. Both new sets default to empty when constructing a result.

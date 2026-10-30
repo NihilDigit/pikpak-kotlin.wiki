@@ -5,7 +5,7 @@
 ```kotlin
 repositories { mavenCentral() }
 dependencies {
-    implementation("io.github.nihildigit:pikpak-kotlin:2.2.0")
+    implementation("io.github.nihildigit:pikpak-kotlin:2.3.0")
     implementation("io.ktor:ktor-client-core:<your-ktor-version>")
     implementation("io.ktor:ktor-client-okhttp:<your-ktor-version>")   // or -darwin on iOS, or any engine
 }
@@ -59,7 +59,7 @@ The expiry is set a few minutes before the server's own when the token arrives, 
 
 ## Injected HTTP clients
 
-By default the SDK builds two clients: one for the JSON API and one for the CDN and OSS, tuned per platform to allow as many connections per host as the account budget. You may pass your own:
+By default the SDK builds two clients: one for the JSON API and one for the CDN and OSS. The default API client allows 64 concurrent requests per host and 128 total on OkHttp, retaining HTTP/2 negotiation. Its connect, request and socket timeouts are 15, 60 and 30 seconds. On Apple platforms the per-host connection cap is configured through Darwin. The CDN client remains tuned to the account connection budget. You may pass your own:
 
 ```kotlin
 PikPakClient(account, password, httpClient = myApiClient, cdnHttpClient = PikPakClient.tunedCdnClient())
@@ -77,6 +77,8 @@ A client you pass must not install **ContentNegotiation** (it adds an `Accept: a
 | `accountConnectionBudget` | 16 | Connections across every file of the account. See [[Measurements]] before raising it. |
 | `domain` | `PikPakDomain.MYPIKPAK_COM` | Root domain of the API. Also a `var`; see [Root domains](#root-domains). |
 | `steerEdgeHosts` | `true` | Lets reads move off a CDN host measured to be far slower than a sibling. See [[Playback]]. |
+
+`RateLimiter()` retains its conservative 5-per-second budget and burst of 5. A caller that has checked its account and workload can opt into `RateLimiter(64, 60.0)` for a burst of 64 and 60 API calls per second. This is not the SDK default or a guaranteed server allowance. The API client's concurrency cap is separate from the token bucket.
 
 On a slow line, lower `accountConnectionBudget` to about the bandwidth divided by 0.8 MB/s: past what the line carries, more connections only make each one slower, and the slowest ones much slower.
 
