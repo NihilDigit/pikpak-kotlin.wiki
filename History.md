@@ -2,6 +2,15 @@
 
 What was removed or rewritten, and why. The reasons are the point: each of these is the kind of thing that comes back if nobody remembers why it went.
 
+## 2.4.0: decoupled streaming ranges, shared transport memory budget, tail splitting, and playback head rescue
+
+Not breaking.
+
+- **HTTP range span is decoupled from memory residency and persistence batching.** Request spans are sized continuously from observed first-byte overhead and network body rate (`r × L × 19`, targeting ~95 % duty-cycle amortization up to 1 GiB for durable downloads) instead of capping 8-worker transfers at 1 MiB. Memory is charged per live block, queued store write, and active pump page through `transportMemoryBudgetBytes` (`setTransportMemoryBudgetBytes`), so gigabit links at 30 ms to 1.35 s TTFB sustain full throughput within a few megabytes of resident buffers.
+- **Parallel bounded persistence and compact large-file demand.** Durable blocks enter an asynchronous bounded write pipeline as each 256 KiB block arrives rather than waiting for the enclosing HTTP range's `finally`, and `download()` tracks arbitrarily large files (100+ GiB) with compact intervals and completion bitmaps instead of materialising per-slot hash sets. Optional prefetch store writes coalesce cleanly when upgraded to durable downloads.
+- **Sub-block partial-prefix delivery, tail splitting, and playback-buffer rescue.** A reader blocked on its head block receives arrived prefix chunks before the full 256 KiB block finishes. Idle workers split and take over unstarted tails of long in-flight ranges while truncating the donor's stop boundary. Callers can report real-time buffer runway via `PikPakStreamReader.reportPlaybackBuffer(bufferedDuration, mediaBytesPerSecond)` and `PikPakFileCache.updateMediaBytesPerSecond(bytesPerSecond)` so stalled head fetches are preempted and replaced when deadlines or `urgent` reads demand it.
+- **Per-signature 8-connection enforcement and honest network telemetry.** Independent readers, retries, probes, and sibling-steered requests sharing the same path and signature share one 8-slot gate (`SignedUrlGates`), and speculative warm requests that bypassed the gate or self-cancelled at 900 ms are removed. `RangeStreamEndpoint` validates `Content-Range` offsets, lengths, and total-size stability; `RangeAttempt` reports `sinkWait`, `networkDuration`, and `rightCensored` so consumer/disk backpressure and cancelled reads do not distort network rate or host-exploration decisions.
+
 ## 2.3.0: fresh uploads, API concurrency, playback recovery
 
 Not breaking.

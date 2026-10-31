@@ -5,7 +5,7 @@
 ```kotlin
 repositories { mavenCentral() }
 dependencies {
-    implementation("io.github.nihildigit:pikpak-kotlin:2.3.0")
+    implementation("io.github.nihildigit:pikpak-kotlin:2.4.0")
     implementation("io.ktor:ktor-client-core:<your-ktor-version>")
     implementation("io.ktor:ktor-client-okhttp:<your-ktor-version>")   // or -darwin on iOS, or any engine
 }
@@ -77,6 +77,8 @@ A client you pass must not install **ContentNegotiation** (it adds an `Accept: a
 | `accountConnectionBudget` | 16 | Connections across every file of the account. See [[Measurements]] before raising it. |
 | `domain` | `PikPakDomain.MYPIKPAK_COM` | Root domain of the API. Also a `var`; see [Root domains](#root-domains). |
 | `steerEdgeHosts` | `true` | Lets reads move off a CDN host measured to be far slower than a sibling. See [[Playback]]. |
+| `downloadLimiter` | `BandwidthLimiter()` (unlimited) | Shared download rate ceiling across caches; also exposed as `client.downloadBytesPerSecond`. |
+| `transportMemoryBudgetBytes` | `64 MiB` (`DEFAULT_TRANSPORT_MEMORY_BUDGET_BYTES`) | Shared budget across the client's caches for resident blocks, persistence queues, and known pump pages, independent of declared HTTP range span. Adjustable at runtime via `setTransportMemoryBudgetBytes(bytes)`. |
 
 `RateLimiter()` retains its conservative 5-per-second budget and burst of 5. A caller that has checked its account and workload can opt into `RateLimiter(64, 60.0)` for a burst of 64 and 60 API calls per second. This is not the SDK default or a guaranteed server allowance. The API client's concurrency cap is separate from the token bucket.
 
