@@ -2,6 +2,12 @@
 
 What was removed or rewritten, and why. The reasons are the point: each of these is the kind of thing that comes back if nobody remembers why it went.
 
+## 2.4.1: fair-share span ceiling across concurrent workers
+
+Not breaking.
+
+- **Concurrent workers divide remaining demand before widening.** `BlockCache.claimNext()` caps each widened claim by `ceil(remainingDemand / spanWorkers)` so a single worker never claims an entire small file or the whole 32 MiB playback window on its own only to have idle peers repeatedly binary-split its live HTTP stream. Tail splitting remains active for true stragglers.
+
 ## 2.4.0: decoupled streaming ranges, shared transport memory budget, tail splitting, and playback head rescue
 
 Not breaking.
