@@ -2,6 +2,20 @@
 
 What PikPak was measured to do, with dates. Code may change around a **Fact**; the fact itself stands until measured again. The probes that produced most of these are in `src/jvmTest` and are opt-in; see [[Development]].
 
+## First-party RFC 8628 device authorization vs Connected Apps 25 % transfer subquota, and Google OAuth redirect boundaries (2026-11-12)
+
+Measured against PikPak's production web bundles (`9169.50af8986.js`, `2767.a8db978d.js`, `/auth` `pikpak-ssr-production-11-9-2026`), Windows client (`2.15.5.5917`), Android APK (`com.pikcloud.pikpak` `2.5.0 / 10287`), anonymous endpoint probes, and an end-to-end Google sign-in in the user's default system browser.
+
+- **Fact, 2026-11-12. Connected Apps share a 25 % transfer subquota and cannot substitute for a first-party session.** Third-party Public OAuth clients (`developer.pikpak.ai`, `third_party`), MCP/DCR clients, official CLI tokens (`first_part / cli`), Personal Access Tokens, and WebDAV are all classified by PikPak as **Connected Apps**, sharing **25 % of the account's monthly transfer quota** across cloud download, downstream, and upload plus a daily downstream cap resetting at `00:00 SGT` (*"Connected Apps share 25% of your transfer quota… Your PikPak app continues to work normally"*). Hitting that subquota blocks uploads and new cloud downloads on Connected Apps while first-party clients (`YNxT9w7GMdWvEOKa`, `YvtoWO6GNHiuCl7x`) continue with 100 % of the account's quota and full `/drive/v1` access.
+- **Fact, 2026-11-12. PikPak's Google OAuth client (`1016306462377-gacp3qbg1hp8ei82510fnmfgv1ug0oio.apps.googleusercontent.com`) rejects non-`mypikpak.com` callbacks and embedded WebViews.**
+  - `GET https://user.mypikpak.com/v1/auth/provider/uri` returns the exact same Google Web client ID for Web (`YUMx5nI8ZU8Ap8pm`), Desktop (`YvtoWO6GNHiuCl7x`), and Android (`YNxT9w7GMdWvEOKa`). Rewriting `redirect_uri` to a localhost loopback callback returns Google HTTP `400 redirect_uri_mismatch`; rewriting it to a custom URI scheme returns Google HTTP `400 invalid_request`.
+  - Opening Google sign-in inside an embedded WebView, CEF, or automated browser triggers Google `403 disallowed_useragent`. Browser sign-in must always open the user's system default browser (or Android Custom Tabs) on `https://mypikpak.com/auth`.
+- **Fact, 2026-11-12. First-party Android `YNxT9w7GMdWvEOKa` supports RFC 8628 device authorization end to end with native refresh and zero subquota penalty.**
+  1. `POST https://user.mypikpak.com/v1/auth/device/code` with `{"client_id":"YNxT9w7GMdWvEOKa","scope":"user pan offline"}` issues `device_code` and `user_code`.
+  2. Opening `https://mypikpak.com/auth?type=google&init=1&origin=<double-RFC3986-encoded https://mypikpak.com/drive/qr-login?client_id=YNxT9w7GMdWvEOKa&scope=user%20pan%20offline&user_code=...&platform=Piko>` in the user's default browser jumps straight to Google account selection, signs into `mypikpak.com`, redirects to `/drive/qr-login`, and confirms with one click.
+  3. Polling `POST /v1/auth/token` (`grant_type = urn:ietf:params:oauth:grant-type:device_code`) returns pending (`error_code = 4050` / `authorization_pending`) until confirmed, then mints a native first-party session (`jwt_aud = "YNxT9w7GMdWvEOKa"`, `jwt_scope = "user pan offline"`, `expires_in = 7200`) with both `access_token` and `refresh_token`.
+  4. Subsequent `POST /v1/auth/token` (`grant_type = refresh_token`) with the existing Android `CLIENT_ID` + `CLIENT_SECRET` returns `200 OK` and rotates `refresh_token` normally; `GET /drive/v1/about`, `GET /v1/user/me` (`providers: [{"id":"google.com",...}]`), `GET /session/v1/clients` (`this_client_in_connected_apps: false`, `this_jti_in_connected_apps: false`), and `GET /vip/v1/quantity/list?type=transfer` (`this_client_in_transfer_subquota: false`) all succeed with full first-party privileges.
+
 ## Multi-exit cold handshake vs pooled RTT, and `dl-a10b` sharded storage (2026-11-12)
 
 Measured on a physical Android device (`PKG110`) streaming real 1080p MKV (`1.4–2.7 GiB`) and 720P TS clips across four network routes: **Direct US**, **US IEPL**, **JP proxy**, and **SG IEPL**.

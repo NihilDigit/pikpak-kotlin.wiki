@@ -5,7 +5,7 @@
 ```kotlin
 repositories { mavenCentral() }
 dependencies {
-    implementation("io.github.nihildigit:pikpak-kotlin:2.5.1")
+    implementation("io.github.nihildigit:pikpak-kotlin:3.0.0")
     implementation("io.ktor:ktor-client-core:<your-ktor-version>")
     implementation("io.ktor:ktor-client-okhttp:<your-ktor-version>")   // or -darwin on iOS, or any engine
 }
@@ -23,24 +23,30 @@ val client = PikPakClient(account = "you@example.com", password = "...")
 
 One client is one authenticated account. Construction does no I/O and is cheap, so several accounts are several clients; the SDK has no account pool on purpose. Call `close()` when done if the SDK built its own HTTP clients (the default).
 
-The primary constructor takes a password *supplier* rather than a password. It is called only when a full sign-in is needed — never on a cached session or a refresh — so an app that keeps the password in a keychain, or asks the user, never holds it for the client's lifetime:
+The primary constructor takes an optional password *supplier* (`passwordSupplier: (suspend () -> String)? = null`) rather than a raw password string, and separates the local `SessionStore` slot key (`account`) from the optional `loginUsername` sent during password sign-in. The supplier is called only when a full password sign-in is needed — never on a cached session or a refresh — so an app that keeps the password in a keychain, signs in through the browser/Google device flow (`passwordSupplier = null`), or prompts on demand never holds a password for the client's lifetime:
 
 ```kotlin
-PikPakClient(account, passwordSupplier = { keychain.read(account) ?: askUser() }, sessionStore = store)
+PikPakClient(
+    account = storageKey,                      // e.g. "you@example.com" or stable "pikpak:<sub>"
+    passwordSupplier = { keychain.read(storageKey) ?: askUser() }, // or null for browser/Google sessions
+    sessionStore = store,
+    loginUsername = loginHandle,               // optional: defaults to account
+    explicitDeviceId = savedDeviceId,          // optional: defaults to session.deviceId or MD5(account)
+)
 ```
 
 ## Sessions
 
-A session is an access token, a refresh token, the user id and an expiry. It persists through a `SessionStore`:
+A `Session` records the access token, refresh token, `sub` (falling back to the JWT payload's `sub` claim when token responses omit top-level `sub`), expiry, `profileId` (`AuthClientProfile.AndroidDefault.id`), `deviceId`, and OAuth `scope` (`"user pan offline"`). Recording `profileId` and `deviceId` inside the session ensures subsequent token refreshes and `captcha/init` handshakes stay pinned to the exact client identity and device identifier that minted the session. It persists through a `SessionStore`:
 
 - `FileSessionStore()` — the default on the JVM and iOS. One JSON file per account under `$XDG_CONFIG_HOME/pikpak-kotlin` or `~/.config/pikpak-kotlin`, named by the MD5 of the account so the file name does not reveal it. Written to a temporary file and moved into place, so a crash cannot leave half a session.
 - **Android has no default.** `user.home` is the process root there and not writable; a `PikPakClient` or `FileSessionStore` built with the defaults throws at construction, naming what to pass instead: `FileSessionStore(dir = Path(context.filesDir.absolutePath, "pikpak-kotlin"))`.
 - `InMemorySessionStore()` — process lifetime only.
 - Your own: three suspend functions, `load`, `save`, `clear`.
 
-Losing the session is not harmless: the refresh token lives nowhere else, and without it the next start signs in with the password. A store that fails to save therefore fails the login, rather than leaving the session in memory only.
+Losing the session is not harmless: the refresh token lives nowhere else, and without it a passwordless session must go back through interactive sign-in while a password session must perform a full sign-in. A store that fails to save therefore fails the login, rather than leaving the session in memory only.
 
-`Session.toString()` leaves both tokens out, so a session printed into a log or a crash report does not hand the account over.
+`Session.toString()`, `AuthClientProfile.toString()`, and `DeviceAuthorization.toString()` redact tokens, client secrets, and `device_code` grants so printing any of them into a log or crash report does not hand the account over.
 
 ## Logging in
 
@@ -48,14 +54,40 @@ Losing the session is not harmless: the refresh token lives nowhere else, and wi
 
 1. the in-memory session, if it has not reached its expiry;
 2. the stored one — another process sharing the store may have rotated it;
-3. a refresh with each refresh token on hand;
-4. a password sign-in, once.
+3. a refresh with each full `Session` candidate on hand (using that session's own `profileId` and `deviceId`);
+4. if `passwordSupplier != null` and `loginUsername` is non-blank, a password sign-in once; otherwise `InteractiveLoginRequiredException` (`NO_CREDENTIALS` or `REFRESH_EXPIRED`), thrown immediately without sending `captcha/init`.
 
-A refresh token the server calls dead (`error_code` 4126) is cleared from memory and the store *before* the sign-in, so a sign-in that then fails does not leave a dead token to be retried on every start. What reaches the caller is the sign-in's outcome; `isRefreshTokenInvalid` is never thrown from `login()`.
+A refresh token the server definitively rejects (`error_code` 4126, `invalid_grant`, `invalid_token`, or HTTP 401) is cleared from memory and the store *before* step 4, so a failed fallback never leaves a dead token to be retried on every start; transient refresh failures (`429`, `5xx`, or network IO errors) are rethrown **without** wiping the stored session. When `passwordSupplier` is present, `isRefreshTokenInvalid` is never thrown from `login()`.
 
 The expiry is set a few minutes before the server's own when the token arrives, and a request made after it refreshes first, so no request goes out on a token about to lapse. A 401 anyway re-authenticates and retries once. See [[Errors and Retries]] for captcha handling.
 
 `logout()` drops the session from memory and the store, clears the account-state flows, and discards the captcha token with it.
+
+## Browser and Google sign-in (RFC 8628 device authorization)
+
+Accounts created with **Continue with Google** (which often have no PikPak password) or users signing in through their browser can authenticate via PikPak's first-party RFC 8628 device authorization flow under `AuthClientProfile.AndroidDefault` (`YNxT9w7GMdWvEOKa`, `scope = "user pan offline"`):
+
+```kotlin
+val bootstrap = PikPakClient(
+    account = "device-bootstrap",
+    passwordSupplier = null,
+    sessionStore = InMemorySessionStore(),
+)
+val auth = bootstrap.startDeviceAuthorization(platformName = "Piko")
+
+// Open auth.googleAuthUrl in the user's SYSTEM browser (Desktop.browse / Custom Tabs),
+// NEVER inside an embedded WebView or CEF (Google blocks embedded user-agents with 403 disallowed_useragent).
+openInSystemBrowser(auth.googleAuthUrl)
+
+// Polls POST /v1/auth/token (grant_type=urn:ietf:params:oauth:grant-type:device_code),
+// honouring server interval + RFC 8628 slow_down (+5 s) and surviving transient 429/5xx/network blips.
+val session = bootstrap.awaitDeviceAuthorization(auth, commit = true)
+val profile = bootstrap.getUserProfile() // verify canonical profile.sub via /v1/user/me
+```
+
+- **Why first-party device authorization instead of PikPak Public OAuth / Connected Apps:** PikPak groups third-party Public OAuth clients (`developer.pikpak.ai`), MCP/DCR clients, official CLI tokens, Personal Access Tokens, and WebDAV into **Connected Apps**, which share only **25 % of the account's monthly transfer quota** (plus a daily download cap) and lack `/drive/v1` parity. First-party device authorization under `YNxT9w7GMdWvEOKa` mints a native main-app session (`this_client_in_connected_apps = false`, `this_client_in_transfer_subquota = false`), refreshes natively with the standard `refresh_token` grant, and requires zero localhost callback ports or custom URI schemes ([[Measurements]]).
+- **System browser only, anchored on `https://mypikpak.com`:** Google's OAuth client (`1016306462377-...`) allowlists `https://mypikpak.com/auth` exclusively. `auth.googleAuthUrl` jumps straight into Google account selection via `https://mypikpak.com/auth?type=google&init=1&origin=<double-encoded qrLoginUrl>` and lands on `/drive/qr-login` for one-click confirmation; `auth.qrLoginUrl` opens the confirmation screen directly if the browser is already signed into PikPak.
+- **Canonical account keying (`sub`):** Call `getUserProfile()` (`GET /v1/user/me`) on the authorized client before persisting the session into your permanent `SessionStore` slot so an account that signs in via both password and Google deduplicates onto one local storage key by `profile.sub`. Pass `commit = false` on `pollDeviceAuthorization` / `awaitDeviceAuthorization` when inspecting or re-keying the minted `Session` before committing it to a client.
 
 ## Injected HTTP clients
 

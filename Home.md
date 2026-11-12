@@ -1,6 +1,6 @@
 # pikpak-kotlin
 
-A Kotlin Multiplatform SDK for [PikPak](https://mypikpak.com/) cloud storage: every endpoint a `suspend` extension function on `PikPakClient`, with session persistence, token refresh, captcha re-authentication, retry, priority-ordered rate limiting, content hashing, OSS upload signing and account-state projection handled inside, and a demand-driven VFS playback stack that reads a remote file at any offset over as many connections as PikPak allows.
+A Kotlin Multiplatform SDK for [PikPak](https://mypikpak.com/) cloud storage: every endpoint a `suspend` extension function on `PikPakClient`, with session persistence, password and RFC 8628 browser/Google device authorization, token refresh, captcha re-authentication, retry, priority-ordered rate limiting, content hashing, OSS upload signing and account-state projection handled inside, and a demand-driven VFS playback stack that reads a remote file at any offset over as many connections as PikPak allows.
 
 This wiki is the SDK's documentation beyond the README: how the pieces fit, what PikPak was measured to do, and why the code is shaped the way it is. The measurements are the part to keep. Each is dated, and a statement marked **Fact** is a measured property of PikPak — change the code around it freely, but do not contradict it without measuring again.
 
@@ -8,7 +8,7 @@ This wiki is the SDK's documentation beyond the README: how the pieces fit, what
 
 **Using the SDK**
 
-- [[Getting Started]] — installing, building a client, sessions, budgets, root domains and DNS fallback
+- [[Getting Started]] — installing, building a client, sessions, password & browser/Google device authorization (RFC 8628), budgets, root domains and DNS fallback
 - [[Best Practices]] — what works, learned building a real client on it, with the reasons
 - [[Playback]] — reading a file: `TransferDemand`, `ReadTicket`, `PikPakFileCache`, handles, leases, prefetch, downloads, disk caching
 - [[Original Link Pools]] — original-media preference, CDN service pools, candidate host rewriting and concurrency modes
@@ -34,4 +34,4 @@ This wiki is the SDK's documentation beyond the README: how the pieces fit, what
 
 ## Versions
 
-This wiki describes **2.5.2-SNAPSHOT** (`main`; latest Maven Central release **2.5.1**). It is updated as part of every release; a page that disagrees with the code is a bug in the page.
+This wiki describes **3.0.0** (`main`). It is updated as part of every release; a page that disagrees with the code is a bug in the page.

@@ -6,7 +6,9 @@ What works, learned mostly by building [Piko](https://github.com/NihilDigit/piko
 
 **Give the client a store that persists.** The refresh token lives only in the session; without it every cold start is a password sign-in, with a captcha handshake in front. On Android pass a `FileSessionStore` under `context.filesDir` or your own store — there is no default there.
 
-**Pass a password supplier, not a password,** when the password is in a keychain or has to be asked for. It is called only for a full sign-in.
+**Pass a password supplier, not a password — or `null` for browser/Google sessions.** When a password is in a keychain or has to be asked for, a supplier is called only for a full sign-in. For accounts signed in via `startDeviceAuthorization` / `awaitDeviceAuthorization`, pass `passwordSupplier = null` and handle `InteractiveLoginRequiredException` by returning the user to the sign-in screen instead of sending `captcha/init`.
+
+**Use first-party RFC 8628 device authorization in the system browser for Google sign-in — never Connected Apps or embedded WebViews.** PikPak caps third-party Public OAuth clients, CLI tokens, PATs, and WebDAV (**Connected Apps**) at **25 % of monthly transfer quota**, whereas `startDeviceAuthorization` (`YNxT9w7GMdWvEOKa`) mints a native 100 %-quota first-party session ([[Measurements]]). Always open `auth.googleAuthUrl` in the user's system default browser or Android Custom Tabs (Google rejects embedded WebViews/CEF with `403 disallowed_useragent`), and verify `getUserProfile().sub` (`GET /v1/user/me`) after sign-in so an account used with both password and Google maps onto a single local storage key without leaking internal `pikpak:<sub>` keys into `loginUsername` or UI fields.
 
 **Do not call `login()` before every request.** Every call logs in by itself when it has to. Call it once at start-up if you want the failure early, on a screen that can show it.
 

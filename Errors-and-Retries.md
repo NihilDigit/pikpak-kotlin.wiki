@@ -9,13 +9,15 @@
   - `FileSyncVersionOutdatedException` — `consumeFileChanges` checkpoint watermark is no longer valid (`file_sync_version_outdated`); drop the checkpoint and establish a fresh baseline ([[Delta Sync]]).
   - `DriveTaskFailedException`, `DriveTasksTimeoutException` — `awaitTasks` (used by `batch*` mutations when `awaitCompletion = true`) observed a failed server task or exceeded the polling timeout.
   - `ShareUnavailableException`, `ArchivePasswordException` — refusals that arrive as an HTTP 200 with a status inside.
+  - `InteractiveLoginRequiredException` — a passwordless client (`passwordSupplier == null`) has no cached session (`NO_CREDENTIALS`) or had its refresh token definitively rejected (`REFRESH_EXPIRED`), so the caller must return the user to interactive browser or password sign-in. Thrown before any `captcha/init` call is attempted.
+  - `DeviceAuthorizationException` — terminal failure in RFC 8628 device authorization (`reason`: `EXPIRED_TOKEN`, `ACCESS_DENIED`, `INVALID_GRANT`, `ALREADY_POLLING`, or `PROTOCOL_ERROR`). Transient `429`/`5xx` responses and network interruptions during `awaitDeviceAuthorization` back off and keep polling until `expiresAtEpochSeconds`.
 - **The engine's own IO exception** — a request that got no answer at all: a timeout, a refused connection, a dropped network. It is not wrapped, because callers depend on telling "offline" from "refused": the two call for opposite handling.
 - **Whatever a password supplier throws**, unchanged.
 - **`CancellationException`** passes through everywhere.
 
 Predicates and headers on `PikPakException`:
 - `isCaptchaRequired`: `error_code == 9 && errorMessage.startsWith("captcha")`. Code 9 is not captcha-only — a trashed file's detail and refusals (`file_in_recycle_bin`, `file_move_or_copy_to_cur`, `file_restore_own`) use it too.
-- `isRefreshTokenInvalid`: `error_code == 4126`. `login()` never throws this; it clears the dead session and signs in with the password ([[Getting Started]]).
+- `isRefreshTokenInvalid`: `error_code == 4126`. Definitive refresh rejections (`4126`, `invalid_grant`, `invalid_token`, or HTTP `401`) clear the dead session from memory and the store; when `passwordSupplier` is configured, `login()` falls through to a password sign-in instead of throwing `isRefreshTokenInvalid`, whereas when `passwordSupplier == null` it throws `InteractiveLoginRequiredException(REFRESH_EXPIRED)`. Transient refresh errors (`429`, `5xx`, or transport IO failures) rethrow **without** clearing the stored refresh token so an offline or rate-limited launch never logs the user out ([[Getting Started]]).
 - `xosErrorDescription`, `xosStorageClass`, and `isConcurrencyRestriction`: inspect CDN `X-Xos-Err-Desc` and `X-Xos-Storage-Class` headers. When `isConcurrencyRestriction` is true (per-URL / per-user / per-IP connection count restriction or range conflict), `RangeReader` treats the response as backpressure rather than a dead signature or broken host.
 
 ## What the client retries

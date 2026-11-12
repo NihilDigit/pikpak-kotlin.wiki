@@ -19,6 +19,7 @@ A green `jvmTest` says nothing about Native: the JVM run never compiles the nati
 
 Run these without `.env` whenever changing `BlockCache`, `RangeReader`, `HostHealth`, `RecoveryPolicy`, `SignedUrlGates`, `SyncEndpoint`, or `README.md`:
 
+- `DeviceAuthAndProfileTest`, `AuthFlowMockTest` & `ReauthOn401MockTest` — RFC 8628 device authorization (`startDeviceAuthorization`, `pollDeviceAuthorization`, `awaitDeviceAuthorization`, `slow_down`, `expired_token`, `access_denied`), passwordless `InteractiveLoginRequiredException` (verifying zero `captcha/init` calls), profile/device pinning (`AuthClientProfile`), and transient vs definitive refresh-token failure classification.
 - `StreamingPlanAndOwnershipTest` — 5-kind `ByteClaim` planner (`Required`, `Continuation`, `LookAhead`, `FinishInFlight`, `StoreRange`), `waitingReadAheadBytes` parallel fan-out, superseded-epoch ticket isolation, intra-session overlap seeks on high-RTT chunked streams, and progressive striping.
 - `DemandTransportTest` & `SignedUrlGatesTest` — `TransferDemand` priorities, live `RateLimiter` promotion, 8-slot per-signature gating, `inBlockQuantum` protection, and one-shot permit handoff.
 - `HostHealthTest` & `RecoveryPolicyTest` — `<family>.<root>|<pool>` routing, `dl-a10b-*` sharded storage exclusion, warm vs cold TTFB separation, and safe-point ETA `OptimizedReplacement`.
