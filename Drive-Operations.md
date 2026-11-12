@@ -1,16 +1,29 @@
 # Drive Operations
 
-Everything here is a `suspend` extension on `PikPakClient` that makes one or a few API calls; the client logs in, rate-limits and retries underneath.
+Everything here is a `suspend` extension or state projection on `PikPakClient`; the client logs in, rate-limits, and retries underneath.
 
-## Account
+## Account and reactive quota projections
 
 ```kotlin
-client.getQuota()             // storage (GET /drive/v1/about)
-client.getTransferQuota()     // monthly upload, offline and download allowances, membership tier and expiry
-client.getUserProfile()       // nickname, avatar, contact details masked by the server
+client.getQuota(maxAge = Duration.ZERO)          // storage (GET /drive/v1/about)
+client.getTransferQuota(maxAge = Duration.ZERO)  // monthly upload, offline and download allowances, tier and expiry
+client.getUserProfile(maxAge = Duration.ZERO)    // nickname, avatar, masked contact details
+client.refreshAccountState()                     // fetches all three in parallel and updates flows
 ```
 
 Membership is read off `getTransferQuota`, which carries the tier and its expiry beside the allowances.
+
+`PikPakClient` also maintains optimistic, write-lag-tolerant `StateFlow` projections backed by `AccountSnapshot` persistence in `SessionStore`:
+
+```kotlin
+client.quotaFlow            // StateFlow<QuotaResponse?>
+client.transferQuotaFlow    // StateFlow<TransferQuota?>
+client.userProfileFlow      // StateFlow<UserProfile?>
+client.isFreeAccountFlow    // StateFlow<Boolean?>
+```
+
+- **Optimistic deltas and write-lag protection**: `/drive/v1/about` and `/vip/v1/quantity/list` lag writes by several seconds ([[Measurements]]). SDK mutations (`instantCreate`, `upload`, `batchTrash`, `batchUntrash`, `batchDelete`, `emptyTrash`, offline task completion, and downstream CDN byte consumption) immediately apply deltas to `quotaFlow` and `transferQuotaFlow`, and retain pre-request deltas across a server refresh whose base usage has not moved yet (`reconcileAccountStateInBackground = true` schedules a follow-up check).
+- **Caller synchronization hooks**: callers that maintain their own optimistic UI or local SQLite tree can feed known entry sizes and undo rollbacks via `seedAccountState`, `observeFiles`, `observeFolderSubtree`, `noteFilesTrashed`, `noteFilesUntrashed`, `noteFilesDeleted`, `revertFiles`, and `noteStorageUsage`.
 
 ## WebDAV
 
@@ -27,19 +40,26 @@ Applications connect to `WebDav.ENDPOINT` (`dav.pikpak.ai`) or `WebDav.ALTERNATI
 
 `updateWebDavClient` sends only what is given. It, `deleteWebDavClient` and `renewWebDavPassword` name the client by its current login, so they take the `WebDavClient` whole; after a renew, use the one it returns. A change PikPak declines answers 200 with `"success": false`, which these turn into a `PikPakException`. The settings live on `api-dav.<root>` and follow `client.domain` like the drive API.
 
-## Listing and finding folders
+## Listing, details, and finding folders
 
 ```kotlin
 client.listFiles(parentId = "")                                    // every page, concatenated
 client.listFilesPaged(parentId, pageToken = "", extraFilters = mapOf(FileFilter.kind(FileKind.FOLDER)))
-client.getFile(fileId)                                             // FileDetail, with links and media variants
+client.getFile(fileId)                                             // full FileDetail with medias[] and links (~2-3.6 s)
+client.getFile(fileId, usage = FILE_USAGE_FETCH)                   // fast raw-download FileDetail (~205-470 ms; medias is empty!)
+client.batchGetFiles(ids)                                          // FileStat list via GET /drive/v1/files:batchGet (100/call)
+client.batchGetFileDetails(ids, usage = "PLAY")                    // full FileDetail list with medias[] (~130 ms/video at 100/call)
 client.getFolderId(parentId, name)                                 // an immediate child folder by name
 client.getDeepFolderId(parentId, "a/b/c")
 client.getPathFolderId("/a/b/c")                                   // the same from the root
 client.getOrCreateDeepFolderId(parentId, "a/b/c")                  // mkdir -p
 ```
 
-Two models: `FileStat` from listings (tags, thumbnail, times, `deleteTime`) and `FileDetail` from `getFile` (links, `medias`). Neither is a superset of the other; see [[Architecture]].
+For full-drive flat indexing (`listAllDriveFolders`, `listAllDriveEntriesFlow`) and watermark-based incremental synchronization (`consumeFileChanges`), see [[Delta Sync]].
+
+Two models: `FileStat` from listings and `batchGetFiles` (tags, thumbnail, times, `deleteTime`, plus `medias` and `links` when returned by `files:batchGet`) and `FileDetail` from `getFile` and `batchGetFileDetails`. Neither is a strict superset of the other; see [[Architecture]].
+
+**Fact (2026-11-10).** `getFile(id, usage = FILE_USAGE_FETCH)` answers in `205–470 ms` but returns `medias = []`. Ordinary `getFile(id)` returns `Original`, `1080P`, `720P`, and `480P` variants in `1.95–3.6 s`. Calling `batchGetFileDetails(ids, usage = "PLAY")` mints full `medias` and `links` for 100 files in `~13.0 s` (`~130 ms` per video). The SDK isolates `FILE_USAGE_FETCH` caches so a prefetched `FETCH` detail never satisfies an ordinary `getFile(id)` lookup.
 
 **Fact (2026-09-02).** The `filters` query accepts `kind`, `trashed` (a real boolean — the string `"false"` is a different filter), `phase`, `starred`, `modified_time` and `system_tag`, and nothing else. `name` answers 404 under every operator tried (eq, like, contains, in, prefix): the field itself is refused. The `q`, `search_text` and `name` query parameters are accepted and ignored.
 
@@ -57,21 +77,24 @@ client.batchTrash(ids)                             // recoverable until each ite
 client.batchUntrash(ids)                           // back to the original parent
 client.batchDelete(ids)                            // permanent
 client.batchMove(ids, toParentId)
-client.batchCopy(ids, toParentId)                  // server tasks; small copies are done on return
+client.batchCopy(ids, toParentId)                  // server tasks; awaited by default
 ```
 
-**Fact (2026-09-12).** One batch call may name about 200 ids; 1000 answer `operating_file_count_exceeded` (`error_code` 11). Every batch call splits long lists into calls of 100. Calls go in order, and one that fails leaves the ones before it applied.
+All five `batch*` mutations chunk long lists into batches of **500 IDs** (matching the official desktop client) and pass `awaitCompletion: Boolean = true` by default: when the server returns `task_id` / `task_ids`, the SDK polls `awaitTasks` until terminal completion and throws `DriveTaskFailedException` or `DriveTasksTimeoutException` if a task fails or stalls. Callers that want submission receipts without waiting pass `awaitCompletion = false` or call `submitFileBatch(operation, ids, toParentId)` directly ([[Delta Sync]]). Calls run in order; one chunk that fails leaves earlier chunks applied.
+
+**Fact (2026-09-12, updated 2026-11-07).** 1000 IDs in one batch call answer `operating_file_count_exceeded` (`error_code` 11); the official client uses 500-ID batches, which the SDK now matches.
 
 **Fact (2026-09-23).** `DELETE /drive/v1/files/{id}` bypasses the trash: the file answers 404 right after and is not in the trash.
 
 **Fact.** The trash keeps an item until its `FileStat.deleteTime`, which the server sets: fifteen days after trashing on a platinum account. Read it rather than assume a period.
 
-**Fact (2026-09-24).** Copying or moving an item into its own parent or its own subtree is refused with `file_move_or_copy_to_cur` (`error_code` 9). A copy runs as a task of type `copy`; one small folder was already complete when the call returned. Nothing larger was measured, so check the task before assuming.
+**Fact (2026-09-24).** Copying or moving an item into its own parent or its own subtree is refused with `file_move_or_copy_to_cur` (`error_code` 9).
 
 ## Trash
 
 ```kotlin
 client.listTrash()
+client.emptyTrash()                                // PATCH /drive/v1/files/trash:empty -> taskId
 ```
 
 **Fact (2026-09-23).** The trash listing needs `parent_id=*`; without it the server lists only items trashed from the root, and an item trashed from a subfolder is in the trash, restorable, and missing from the listing. A trashed item's detail fails with `error_code` 9, `file_in_recycle_bin` — the same code as a captcha, told apart by name.
@@ -91,12 +114,13 @@ file.isStarred
 
 ```kotlin
 client.searchFiles("ep01", parentId)                                  // one folder deep
+client.searchDriveFlat("ep01")                                        // flat parent_id="*" scan
 client.searchFilesRecursive("ep01", limits = RecursiveSearchLimits(maxDepth = 3)).collect { hit ->
     println("${hit.path} (${hit.file.id})")
 }
 ```
 
-PikPak has no name search on any endpoint (see the filters above; the web client's own search runs in a Web Worker over an IndexedDB cache). A subtree search is one listing per folder, breadth-first on the client so shallow matches — usually the wanted ones — arrive first. `RecursiveSearchLimits` bounds depth (8), folders listed (2000), wall time (60 s) and concurrency (4); exhausting any ends the flow normally with the hits so far. At the default rate limit about 300 listings fit in a minute, so the timeout binds first. Each hit carries the folder names between the root and itself, because a drive-wide search otherwise returns identical names.
+PikPak has no server-side name search on any endpoint (see the filters above; the web client's own search runs in a Web Worker over an IndexedDB cache). For applications that maintain a local drive index, prefer `consumeFileChanges` ([[Delta Sync]]) over live network scans. `searchDriveFlat` scans completed entries via `parent_id = "*"`; `searchFilesRecursive` walks folder by folder breadth-first when paths between the root and each hit are needed immediately. `RecursiveSearchLimits` bounds depth (8), folders listed (2000), wall time (60 s) and concurrency (4).
 
 ## Where a file came from
 

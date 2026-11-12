@@ -15,6 +15,17 @@ JDK 21; the Gradle wrapper is included. No lint step is wired in — keep to the
 
 A green `jvmTest` says nothing about Native: the JVM run never compiles the native test binaries. Off macOS, check `jvmTest` plus `compileCommonMainKotlinMetadata`, and keep `commonTest` inside the Native rules: no JVM-only APIs (`synchronized`, `java.util.concurrent`, `Thread`), no `,` in backtick test names, and test functions that return `Unit` (`runBlocking<Unit> { }`). 0.9.0 failed its release twice on exactly these.
 
+## Deterministic transport & sync regression suites
+
+Run these without `.env` whenever changing `BlockCache`, `RangeReader`, `HostHealth`, `RecoveryPolicy`, `SignedUrlGates`, `SyncEndpoint`, or `README.md`:
+
+- `StreamingPlanAndOwnershipTest` — 5-kind `ByteClaim` planner (`Required`, `Continuation`, `LookAhead`, `FinishInFlight`, `StoreRange`), `waitingReadAheadBytes` parallel fan-out, superseded-epoch ticket isolation, intra-session overlap seeks on high-RTT chunked streams, and progressive striping.
+- `DemandTransportTest` & `SignedUrlGatesTest` — `TransferDemand` priorities, live `RateLimiter` promotion, 8-slot per-signature gating, `inBlockQuantum` protection, and one-shot permit handoff.
+- `HostHealthTest` & `RecoveryPolicyTest` — `<family>.<root>|<pool>` routing, `dl-a10b-*` sharded storage exclusion, warm vs cold TTFB separation, and safe-point ETA `OptimizedReplacement`.
+- `OkHttpResponseLeakRegressionTest` — verifies `ActiveResponseGuard` closes every OkHttp `Response` across normal completion, mid-body cancellation, and error paths.
+- `ReadmeCompositionTest` — enforces the README layout and verifies snippet compilation against the current public surface.
+- `simulation/TransportSloTest` (`src/jvmTest`) — emulated transport fault matrix (impairment proxy, dead hosts, cold handshakes, mid-stream stalls). Keep simulated window assertions aligned with PikPak CDN's real `128–256 KiB` burst limit (`1 MiB` max non-durable span), not unthrottled localhost bulk pipelines.
+
 ## Live tests
 
 Integration tests read credentials from a git-ignored `.env` and skip themselves without them:
@@ -31,6 +42,7 @@ Opt-in measurements, each asserting nothing about speed:
 | Test | Switch | Measures |
 | --- | --- | --- |
 | `RangeReaderSmokeTest` | always (live) | The playback path end to end: magnet, task, range reads, fan-out |
+| `IncrementalSyncProbeTest` | `PIKPAK_SYNC_PROBE=1` | `consumeFileChanges` delta protocol across creates, renames, stars, moves, copies, trash, and permanent deletes |
 | `WeakLinkSmokeTest` | `PIKPAK_WEAKLINK=1` | One connection against eight, alternating; cold open and seek. Run it throttled |
 | `CdnNetworkProbeTest` | `PIKPAK_PROBE=1` | HTTP version, per-connection rate, concurrency cap, idle survival |
 | `MultiFileConcurrencyProbeTest` | `PIKPAK_MULTIFILE_PROBE=1` | The account-wide connection limit across files |
@@ -42,6 +54,10 @@ Behind a fake-ip TUN proxy every connection is re-dialled by its SNI, so an addr
 
 Gradle skips a test whose inputs did not change even when the environment did; add `--rerun` when only variables moved. Tests must not hard-code a magnet of a copyrighted work: `TestFixtures.ARCH_ISO_MAGNET` is the shared input.
 
+## Local composite builds with Piko
+
+Piko consumes `pikpak-kotlin` directly from source during development by adding `pikpak.sdk.dir=../pikpak-kotlin` to `piko/local.properties`. Keep Kotlin, AGP, and Gradle versions aligned across both repositories, and never run `publishToMavenLocal` with an unchanged release version (Maven Central limits `io.github.nihildigit` to 11 releases / 5,460 files per month, so accumulate SDK changes on `main` and cut one release before tagging Piko).
+
 ## Releasing
 
 A `vX.Y.Z` tag triggers `release.yml`: every shipped target's cell must pass before anything is published to Maven Central. Step by step, including the one-time signing setup, in [RELEASING.md](https://github.com/NihilDigit/pikpak-kotlin/blob/main/RELEASING.md).
@@ -52,7 +68,7 @@ A `vX.Y.Z` tag triggers `release.yml`: every shipped target's cell must pass bef
 2. Update those pages, and the version on [[Home]] and [[Getting Started]].
 3. A new measurement goes into [[Measurements]] with its date; one that contradicts an old **Fact** replaces it and says so.
 4. Removed or reshaped API goes into [[History]] with the reason.
-5. Push the wiki before the tag, so the release never points at pages describing the previous version.
+5. Show the maintainer the wiki diff before pushing, then push the wiki before the tag so the release never points at pages describing the previous version.
 
 ## This wiki
 

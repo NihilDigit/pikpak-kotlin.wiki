@@ -8,6 +8,8 @@ client.upload(parentId, sourcePath)
 
 The content hash goes up first. If PikPak recognises it the upload is over — `UploadResult.instantUpload` is true and no bytes moved. Otherwise the bytes go to Aliyun OSS as a signed multipart upload, one part at a time; the part size is `ceil(size / 10000)` with a 256 KiB floor, as the Go reference computes it.
 
+**Fact (2026-11-02).** When `client.domain` is `PikPakDomain.PIKPAKDRIVE_COM`, `api-drive.pikpakdrive.com` mirrors that root into `resumable.params.endpoint` (`upload-*.pikpakdrive.com`), which returns `NXDOMAIN` in public DNS worldwide. Sibling `upload-*.mypikpak.com` CNAMEs resolve to the identical `ap-southeast-1` OSS ingress, and OSS v1 signatures do not cover `Host`. `UploadEndpoint` (`normalizeOssEndpoint`) rewrites `.pikpakdrive.com` upload endpoints to `.mypikpak.com` both at `startUpload` and inside `ossRequest` (recovering already-persisted `UploadSession` records transparently).
+
 ### Hashing less
 
 Hashing reads the whole file. For content PikPak may already hold, 60 KB is enough: the Xunlei CID samples three 20 KB windows, and `gcidByCid` looks it up in PikPak's index, which covers content the account has never held.
@@ -43,7 +45,7 @@ client.cancelUpload(session)                                         // to give 
 
 For a session just returned by `startUpload`, before any parts have been sent, `continueUpload(session, open = ::openSourceAt, freshSession = true)` skips the OSS part-list GET and starts with an empty part map. `upload()` uses this path automatically. Never set it when resuming a session that may already hold parts.
 
-The original three-argument overload remains unchanged for binary compatibility and trailing-lambda calls. It delegates with `freshSession = false`; the new four-argument overload requires the flag explicitly.
+The original three-argument overload remains unchanged for binary compatibility and trailing-lambda calls. It delegates with `freshSession = false`; the four-argument overload requires the flag explicitly.
 
 The session holds live OSS credentials: keep it where the account's session is kept, not in logs.
 
@@ -53,25 +55,22 @@ A request that completes the multipart upload is not replayed after it was sent 
 
 A 403 from OSS always reads as expiry, including one caused by a skewed clock in the `Date` header; OSS names the difference only in the body's `<Code>`, which is not parsed.
 
-## Offline downloads
+## Offline downloads and server tasks
 
 ```kotlin
 when (val r = client.createUrlFile(parentId, "magnet:?xt=...")) {
     is CreateUrlResult.Queued          -> r.task.id
     is CreateUrlResult.InstantComplete -> r.file
 }
-var task = client.getTask(taskId)
-while (task.phase !in TaskPhase.TERMINAL) { delay(3.seconds); task = client.getTask(taskId) }
-task.fileId                                                    // set once COMPLETE
-client.pruneOfflineOutput(task, keep = setOf("01.mkv", "Extras/NCOP.mkv"))
+val finished = client.awaitTasks(listOf(taskId)).single()
+finished.fileId                                                // set once COMPLETE
+client.pruneOfflineOutput(finished, keep = setOf("01.mkv", "Extras/NCOP.mkv"))
 ```
 
 An offline download takes five to ten seconds on content PikPak already holds and minutes on content it must fetch from the swarm, where `resolveMagnet` plus `instantCreate` answers in about a second ([[Magnets and Instant Create]]). It is still the cheaper path for more than a file or two: it is charged its size against the monthly offline allowance, where an instant copy is charged 15 % against the much smaller upload allowance — about six times more per byte. It lands under a folder named after the torrent.
 
-The SDK owns no polling loop; when a task counts as done is the caller's decision.
-
-- `getTask(id)` reads one task of **any** type — offline, restore, decompress, pack, copy share the shape (`DriveTask`) and the endpoint. Poll with it rather than with the listing, which pulls the whole table each time.
-- `listOfflineTasks()` is the raw listing. Its default filter, running and errored, is the "in progress or broken" view: it leaves out `PENDING`, where a new task starts, and `COMPLETE`, so it cannot follow one task to its end. The server has no `id` filter here (400).
+- `getTask(id)`, `getTasks(ids)`, and `awaitTasks(ids)` inspect or await tasks of **any** type — offline, restore, decompress, pack, trash, move, delete, copy share the shape (`DriveTask`) and `/drive/v1/tasks`. Prefer them over polling `listOfflineTasks()`, which pulls the whole table each time.
+- `listOfflineTasks()` is the raw listing. Its default filter, running and errored, is the "in progress or broken" view: it leaves out `PENDING`, where a new task starts, and `COMPLETE`, so it cannot follow one task to its end.
 - **Fact.** The listing and `getTask` can disagree. The listing joins in the produced file (`with=reference_resource`), so a task whose file was later deleted reads as `ERROR` / "File deleted" there while `getTask` still says `COMPLETE` / "Saved". Ask `getTask` about the transfer, the listing about the file.
 - `deleteOfflineTasks(ids, deleteFiles)`. **Fact (2026-09-23).** With `deleteFiles = false` a finished task's file stays; an unfinished task's placeholder goes with the task regardless.
 - `clearOfflineTasks(phases)` is the web client's "clear completed" / "clear unfinished". Its request shape comes from the web client and was never run against a real account, since it cannot be aimed at test data.
@@ -85,4 +84,4 @@ A magnet always downloads whole; there is no file-selection field. `pruneOffline
 
 A folder with nothing to keep is deleted whole without being listed, so pruning a pack to one episode costs one listing per level on the kept path. A single-file torrent's file is kept whenever `keep` is not empty: it is the only path, and PikPak may have renamed it to "name(1)" beside an existing file, which a name match would have deleted.
 
-`PruneResult.deleted` reports removed relative paths and `missing` reports requested paths absent from the output. `deletedIds` reports the file and folder IDs submitted for permanent deletion; deleting a whole folder does not enumerate its descendants. `touchedFolderIds` reports the parent folders from which those entries were removed, for invalidating a caller's folder listings. Both new sets default to empty when constructing a result.
+`PruneResult.deleted` reports removed relative paths and `missing` reports requested paths absent from the output. `deletedIds` reports the file and folder IDs submitted for permanent deletion; deleting a whole folder does not enumerate its descendants. `touchedFolderIds` reports the parent folders from which those entries were removed, for invalidating a caller's folder listings.

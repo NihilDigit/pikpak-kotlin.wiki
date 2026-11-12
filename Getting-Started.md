@@ -5,7 +5,7 @@
 ```kotlin
 repositories { mavenCentral() }
 dependencies {
-    implementation("io.github.nihildigit:pikpak-kotlin:2.4.1")
+    implementation("io.github.nihildigit:pikpak-kotlin:2.5.1")
     implementation("io.ktor:ktor-client-core:<your-ktor-version>")
     implementation("io.ktor:ktor-client-okhttp:<your-ktor-version>")   // or -darwin on iOS, or any engine
 }
@@ -55,48 +55,63 @@ A refresh token the server calls dead (`error_code` 4126) is cleared from memory
 
 The expiry is set a few minutes before the server's own when the token arrives, and a request made after it refreshes first, so no request goes out on a token about to lapse. A 401 anyway re-authenticates and retries once. See [[Errors and Retries]] for captcha handling.
 
-`logout()` drops the session from memory and the store, and the captcha token with it.
+`logout()` drops the session from memory and the store, clears the account-state flows, and discards the captcha token with it.
 
 ## Injected HTTP clients
 
-By default the SDK builds two clients: one for the JSON API and one for the CDN and OSS. The default API client allows 64 concurrent requests per host and 128 total on OkHttp, retaining HTTP/2 negotiation. Its connect, request and socket timeouts are 15, 60 and 30 seconds. On Apple platforms the per-host connection cap is configured through Darwin. The CDN client remains tuned to the account connection budget. You may pass your own:
+By default the SDK builds two clients: one for the JSON API and one for the CDN and OSS. On JVM and Android (OkHttp):
+
+- The default API client allows 64 concurrent requests per host and 128 total, retaining HTTP/2 negotiation, with connect, request and socket timeouts of 15, 60 and 30 seconds.
+- The default CDN client pins HTTP/1.1 (the CDN offers no HTTP/2), keeps `perHostLimit * 2` idle pooled connections for 5 minutes across seeks, installs a `CdnConnectionListener` to distinguish reused pooled sockets from fresh handshakes, and registers live responses on `ActiveResponseGuard` so coroutine cancellation at header arrival never leaks an OkHttp `ResponseBody`.
+- Both OkHttp clients include an explicit TLS 1.2 fallback `ConnectionSpec` (`RESILIENT_CONNECTION_SPECS`) so Android 17+ Conscrypt recovers immediately when a mobile carrier or TUN middlebox drops an oversized TLS 1.3 + ML-KEM `ClientHello` with EOF, and both consult `PikPakOkHttpDns` for static gateway fallback IPs.
+
+On Apple platforms the per-host connection cap is configured through Darwin. You may pass your own clients:
 
 ```kotlin
 PikPakClient(account, password, httpClient = myApiClient, cdnHttpClient = PikPakClient.tunedCdnClient())
 ```
 
-A client you pass must not install **ContentNegotiation** (it adds an `Accept: application/json` the CDN answers with 406) or **HttpRequestRetry** (it compounds with the SDK's own retry). App-wide clients usually have both; give the SDK its own. An injected `httpClient` is reused for the CDN unless `cdnHttpClient` is passed too, which costs the per-host tuning — hence `tunedCdnClient()`. You own the lifecycle of clients you pass.
+A client you pass must not install **ContentNegotiation** (it adds an `Accept: application/json` the CDN answers with 406) or **HttpRequestRetry** (it compounds with the SDK's own retry). App-wide clients usually have both; give the SDK its own. An injected `httpClient` is reused for the CDN unless `cdnHttpClient` is passed too, which costs the per-host tuning and socket telemetry — hence `tunedCdnClient()`. You own the lifecycle of clients you pass.
 
 ## Tuning
 
 | Parameter | Default | Meaning |
 | --- | --- | --- |
-| `rateLimiter` | 20 per second, burst 24 (`RateLimiter.default()`) | API calls only; the CDN is not rate limited. Supports `withApiPriority(priority)` queue preemption. Share one instance across clients to share a budget. |
+| `rateLimiter` | 20 per second, burst 24 (`RateLimiter.default()`) | API calls only; the CDN is not rate limited. Supports `withApiPriority(priority)` queue preemption and reserves 8 tokens from background scans. Share one instance across clients to share a budget. |
 | `retryPolicy` | 3 attempts, 200 ms doubling to at most 5 s, no jitter | See [[Errors and Retries]]. |
-| `connectionBudget` | 8 | Connections one file reads over. The CDN refuses a ninth on one link. |
+| `connectionBudget` | 8 | Connections one file reads over. The CDN refuses a ninth on one signed link. |
 | `accountConnectionBudget` | 16 | Connections across every file of the account. See [[Measurements]] before raising it. |
-| `domain` | `PikPakDomain.MYPIKPAK_COM` | Root domain of the API. Also a `var`; see [Root domains](#root-domains). |
-| `steerEdgeHosts` | `true` | Lets reads move off a CDN host measured to be far slower than a sibling. See [[Playback]]. |
+| `domain` | `PikPakDomain.MYPIKPAK_COM` | Root domain of the API. Also a `var`; see [Root domains and DNS fallback](#root-domains-and-dns-fallback). |
+| `steerEdgeHosts` | `true` | Lets reads move off a steerable CDN host measured to be silent, stalled, or slower than a sibling. See [[Playback]] and [[Original Link Pools]]. |
+| `concurrentAcceleration` | `true` | Enables multi-connection range reads (`ConcurrencyMode.Adaptive` vs `ConcurrencyMode.Serial`). Also a `var` (`client.concurrentAcceleration` / `client.concurrencyMode`); when `false`, each open file or download uses a single sequential range connection while keeping priorities, rate shaping and host health intact. |
 | `downloadLimiter` | `BandwidthLimiter()` (unlimited) | Shared download rate ceiling across caches; also exposed as `client.downloadBytesPerSecond`. |
-| `transportMemoryBudgetBytes` | `64 MiB` (`DEFAULT_TRANSPORT_MEMORY_BUDGET_BYTES`) | Shared budget across the client's caches for resident blocks, persistence queues, and known pump pages, independent of declared HTTP range span. Adjustable at runtime via `setTransportMemoryBudgetBytes(bytes)`. |
+| `transportMemoryBudgetBytes` | `64 MiB` (`DEFAULT_TRANSPORT_MEMORY_BUDGET_BYTES`) | Shared budget across the client's caches for resident blocks, persistence queues and active pump pages (`transportMemoryUsedBytes`, `transportMemoryPeakBytes`). Adjustable at runtime via `setTransportMemoryBudgetBytes(bytes)`. |
 
-`RateLimiter()` retains its conservative 5-per-second budget and burst of 5. A caller that has checked its account and workload can opt into `RateLimiter(64, 60.0)` for a burst of 64 and 60 API calls per second. This is not the SDK default or a guaranteed server allowance. The API client's concurrency cap is separate from the token bucket.
+Additional runtime properties on `PikPakClient`:
+
+- `autoLeaseBudget` (`true` by default): sets `leaseBudget` to 90 % of the account's remaining storage the first time `getQuota()` reports a positive limit while `leaseBudget` is null.
+- `reconcileAccountStateInBackground` (`true` when the SDK owns `httpClient`): reconciles `quotaFlow` and `transferQuotaFlow` in the background after mutations and transfers once observed.
+
+`RateLimiter()` retains its conservative 5-per-second budget and burst of 5. A caller that has checked its account and workload can opt into `RateLimiter(64, 60.0)` for a burst of 64 and 60 API calls per second. This is not the SDK default or a guaranteed server allowance.
 
 On a slow line, lower `accountConnectionBudget` to about the bandwidth divided by 0.8 MB/s: past what the line carries, more connections only make each one slower, and the slowest ones much slower.
 
-## Root domains
+## Root domains and DNS fallback
 
 PikPak's API answers under four roots — `mypikpak.com`, `mypikpak.net`, `pikpak.me`, `pikpakdrive.com` — the same four its own web client knows. They reach the same service and accept the same tokens, and differ only in what a network can see: the name in DNS, the TLS SNI and the Host header, and for the API hosts the address DNS returns. A network that filters or shapes by name or address may treat one root worse than another, so a client may want to switch.
 
 ```kotlin
 val probe = client.probeDomain(PikPakDomain.MYPIKPAK_NET)   // measures, does not switch
 if (probe.usable) client.domain = PikPakDomain.MYPIKPAK_NET  // next API request goes there
+
+client.fetchHighAvailabilityConfig()                         // refreshes static DNS fallback IPs
+val reachable = client.probeGateway204()                     // lightweight GET /generate_204 check
 ```
 
 - **Switching at runtime** takes effect on the next API request. The session carries over. Links already minted keep their root and stay valid until they expire, so a read in progress is not disturbed; links minted afterwards come back under the new root on their own.
-- **What moves:** `api-drive.*` and `user.*`, so every API call, token refresh and captcha refresh. The captcha actions keep naming `user.mypikpak.com`: they are strings the server signs, not addresses. Upload endpoints and share links are used as the server returns them, and share-link parsing recognises `mypikpak.com` only.
-- **`probeDomain`** opens a fresh connection to `api-drive.<root>`, sends one request, sends it again on the same connection, then sends one to `user.<root>`. The requests carry no token — no rate-limit token, no captcha, no effect on the session — and the root counts as usable only if both hosts answer the way PikPak's gateway answers an unauthenticated call (HTTP 401, `error_code` 16). A captive portal or another service behind a valid wildcard certificate fails that. `DomainProbe` carries `usable`, `firstRequest` (lookup, TCP, TLS and one exchange), `warmRequest` (one exchange on the open connection) and `failure`. A TLS session the platform already holds shortens `firstRequest` for a root in use; compare `warmRequest`. With an injected `httpClient` the probe uses that client, whose pool may already hold a connection.
-- **The SDK picks nothing.** Nothing is cached and nothing runs in the background; choosing a root, and when, is the caller's.
-- **Not verified under another root:** password sign-in. Token refresh and captcha refresh were.
+- **What moves:** `api-drive.*`, `user.*` and `api-dav.*`, so every API call, token refresh, captcha refresh and WebDAV setting call. The captcha actions keep naming `user.mypikpak.com`: they are strings the server signs, not addresses. Share-link parsing recognises `mypikpak.com` only. OSS upload endpoints returned under `upload-*.pikpakdrive.com` (never published in public DNS) are automatically rewritten to `.mypikpak.com` ([[Uploads and Offline Tasks]]).
+- **`probeDomain`** opens a fresh connection to `api-drive.<root>`, sends one request, sends it again on the same connection, then sends one to `user.<root>`. The requests carry no token — no rate-limit token, no captcha, no effect on the session — and the root counts as usable only if both hosts answer the way PikPak's gateway answers an unauthenticated call (HTTP 401, `error_code` 16). A captive portal or another service behind a valid wildcard certificate fails that. `DomainProbe` carries `usable`, `firstRequest` (lookup, TCP, TLS and one exchange), `warmRequest` (one exchange on the open connection) and `failure`.
+- **`fetchHighAvailabilityConfig`** queries PikPak's `/config/v1/high_availability` table across the official config origins (`dl.pikpak.io`, `config.mypikpak.com`, `config.mypikpak.net`, `config.pikpak.me`) and updates the process-wide `PikPakDnsFallback` table used by the SDK's OkHttp DNS resolver when system DNS fails (`UnknownHostException`), returns bogon/loopback addresses, or resolves to carrier-blocked gateway IPs.
+- **The SDK picks no root automatically.** Nothing runs in the background unless called; choosing a root, and when, is the caller's.
 
 The SDK never asks PikPak's region check (`access.<root>`); see [[Measurements]].

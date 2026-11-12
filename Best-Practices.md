@@ -1,6 +1,6 @@
 # Best Practices
 
-What works, learned mostly by building [Piko](https://github.com/NihilDigit/piko) — a PikPak client for Android, Windows and macOS whose player, random-clip feed, downloads and uploads all run on this SDK. Each item says why, so it can be weighed rather than obeyed.
+What works, learned mostly by building [Piko](https://github.com/NihilDigit/piko) — a PikPak client for Android, Windows, macOS and Linux whose player, random-clip feed, SQLite delta replica, downloads and uploads all run on this SDK. Each item says why, so it can be weighed rather than obeyed.
 
 ## Accounts and sessions
 
@@ -16,80 +16,54 @@ What works, learned mostly by building [Piko](https://github.com/NihilDigit/piko
 
 ## Identity
 
-**Persist the gcid, not the file id.** A file id dies when the file is trashed, swept or rebuilt; the gcid names the content forever. Store the gcid, the size, the name and — for a transcode — the `mediaId`, and build a `PikPakFileHandle` from them later. Keep the file id beside it only to save the handle its first rebuild.
+**Persist the gcid, not the file id.** A file id dies when the file is trashed, swept or rebuilt; the gcid names the content forever. Store the gcid, the size, the name, and — for a transcode — the `mediaId` and learned `knownStreamSize`, and build a `PikPakFileHandle` from them later. Keep the file id beside it only to save the handle its first rebuild.
 
-**Store gcids as the SDK hands them out.** Every gcid the SDK returns is upper case — listings, magnet resolution, `gcidByCid`, `PikPakHash` — so `==` is a content comparison. Before 1.0 the local hashes were lower case; normalise any you stored then with `uppercase()`.
+**Store gcids as the SDK hands them out.** Every gcid the SDK returns is upper case — listings, magnet resolution, `gcidByCid`, `PikPakHash` — so `==` is a content comparison.
 
-## Reading files
+## Reading files and serving players
 
-**Build handles from the detail you already have.** `client.fileHandle(detail, mediaId)` takes the first link from it, so the first read makes no detail request. Piko lists a folder, checks each candidate's variants with one `getFile`, and keeps that detail for five minutes — the link inside lasts far longer — so preparing a clip costs nothing more.
+**Build handles from the detail you already have, and batch-fetch media details for feeds.** `client.fileHandle(detail, mediaId)` takes its initial candidate links directly from `detail` (`octet-stream` fast nodes included), so the first read makes no detail call. Note that `getFile(id, usage = FILE_USAGE_FETCH)` omits `medias` completely; use `getFile(id)` for a single video or `client.batchGetFileDetails(ids, usage = "PLAY")` (`100` IDs per call, `~130 ms` per video) when preparing a feed or playlist.
 
-**One handle and one cache per file, many streams on it.** Streams on one `PikPakFileCache` share its blocks, so a second stream for a seek, a second connection from the player, a prefetch or a download all read what the others fetched. A second cache for the same file starts from nothing. Close the cache and then the handle when the file is done; closing a stream only gives up its position.
+**One handle, one cache, one `TransferDemand` per playback session — and one `ReadTicket` per HTTP `Range` request.** Put a media player behind a loopback HTTP proxy (`http://127.0.0.1/...`, with FFmpeg `reconnect=0` on loopback) and map each incoming HTTP `Range` request to `cache.beginRead(demand, startOffset, endExclusive)`, closing it with `ticket.endRead(ReadEndReason.RangeCompleted)` or `ReadEndReason.ConsumerClosed` when the socket disconnects. Overlapping connections — mpv reading trailing `Cues` while streaming the head, or opening a post-seek connection before closing the pre-seek socket — share one `BufferBudget` without cancelling each other or multiplying memory. Keep loopback socket write chunks modest (`16 KiB`) so sub-block prefix arrivals reach the demuxer immediately instead of waiting behind large user-space buffers.
 
-**Put a player behind a loopback HTTP proxy with one stream per request.** Players want a URL; the link expires and caps at eight connections, so give them `http://127.0.0.1/...` and serve each HTTP request from its own stream. Overlapping requests — mpv opening a new connection before closing the old one, an interleaved MP4 reading two places — then never cancel each other. Piko's proxy is `PikoMediaProxy` in its `shared/media/proxy`.
+**Drive importance and seek epochs through `TransferDemand`, not per-stream flags.** Publish `ServiceIntent.WAITING` while the user is waiting for a first frame, a seek, or recovery from a buffer stall; switch to `ServiceIntent.PLAYING` once frames are rendering, and `ServiceIntent.PAUSED` (with `BufferBudget.NONE`) when paused or backgrounded. Increment `ConsumerIntent.epoch` on every seek or rebind: `BlockCache` automatically withdraws stale look-ahead and withholds superseded pre-seek tickets from spawning `prio=5` fetches while letting any already-streaming mid-block read finish cleanly.
 
-**Fetch the tail with the head.** When a request starts at offset 0, prefetch the last 512 KiB at `INDEX_PRIORITY`: a Matroska file's Cues and a trailing MP4 `moov` are there, and the demuxer jumps to them before the first frame. A faststart MP4 wastes 512 KiB, which is cheaper than probing the format first.
+**Set `waitingReadAheadBytes` only for full playback sessions, never for probes.** By default `BufferBudget.waitingReadAheadBytes` is `0`, keeping `LookAhead` off until a reader proves sequential consumption across a `256 KiB` block boundary — so container header probes download at most one `256 KiB` block. For an active full-screen player, setting `waitingReadAheadBytes = 10L * 256 * 1024` (`2.5 MiB`) lets cold opens and seeks on high-RTT routes (`400 ms` RTT / `1.5–2.2 s` cold TLS) fan out across parallel connections immediately instead of serialising the initial GOP one block at a time.
 
-**Lower `readAheadLimit` for excerpts.** The default 32 MiB is for a film. A 30-second clip needs about ten seconds ahead, and only once someone is watching it: every block beyond that is taken from the budget the next clip needs. Piko holds a clip's read-ahead at the minimum (one block) and the player's own buffer at two seconds until the clip has played three, then widens both to ten seconds, sized from the stream's average bitrate × 1.5.
-
-**Keep short-lived streams short.** A stream opened to read a few kilobytes — a timestamp, a keyframe search — still gets the 32 MiB window and keeps asking for blocks until it is closed. Set `readAheadLimit` to the minimum on it first. And open it in the role of the work it serves: a helper read that gates whether a clip is ready, run as a background stream after the foreground prefetch finished, is capped at two requests and queued behind every prefetch — in Piko it made clips finish one after another at a fraction of the line.
-
-**Mark what is on screen.** `StreamRole.FOREGROUND` for the stream the user watches, `BACKGROUND` for anything preloaded; switch as the user moves. The cache survives the switch.
-
-**Say when someone is waiting.** Set `urgent` on the streams of the item on screen while a seek has not shown its frame, while the player reports buffering, and before its first frame; clear it afterwards. Not every player reports buffering on a seek (Piko's desktop backend does not), so track the seek yourself. See [[Playback]].
+**Fetch the tail with the head for non-TS containers.** When a full-file playback session starts at offset `0` on MKV or MP4, prefetch the last `512 KiB` at `INDEX_PRIORITY` (`101`) bound to the session's `TransferDemand` (and cancel that prewarm on seek, pause, or close): Matroska `Cues` and trailing MP4 `moov` atoms live there, and the demuxer jumps to them before rendering frame 1.
 
 ## Warming what comes next
 
-**Prefetch in the order things will be played, and cancel what is skipped.** Ties go to the older request, so the next item finishes first instead of everything sharing the line. Cancelling a prefetch withdraws it; left standing, a skipped item's prefetch would be the oldest demand and win against the one now on screen.
+**Bind each candidate item's preparation to its own `TransferDemand`.** Open a `TransferDemand` at `ServiceIntent.PREFETCH` (`WARM_PRIORITY = 8`) for each upcoming feed item and pass it to both API preparation (`withContext(demand)`) and `cache.prefetch(ranges, owner = demand)`. If the user swipes onto that item while it is still warming, updating its intent to `ServiceIntent.WAITING` (`100`) promotes both its queued API calls and its in-flight signed-URL range requests in place; if the user swipes past it, `demand.close()` withdraws everything in `0 ms`.
 
-**Prefetch in the foreground band, not as background streams.** A background file keeps two single-block requests in flight while anything plays: fine for idle warming, too slow for the next item in a feed — Piko measured five to six seconds per clip that way, and one to two seconds as a foreground prefetch, which still ranks below the playing stream's own reads.
+**Prefetch bounded 720P MPEG-TS slices for feeds, the original for watching.** A `720P` transcode averages `~800 kbps` (`~100 KiB/s`) with `250`-frame GOPs and `PAT/PMT` tables every `~7.6 KiB` ([[Measurements]]). Rather than opening the whole file and seeking by timestamp (which triggers multi-second HTTP bisection), cut a `188`-byte-aligned slice around the target offset — `4 × 256 KiB = 1 MiB` for instant first-frame readiness — and serve that slice as a bounded virtual file starting at offset `0`.
 
-**Prefetch enough to play, not more.** An item admitted to the queue after only its first frame was fetched starts playing and immediately competes with the next prefetch; one that waits for thirteen seconds of video leaves the queue thin when the user swipes fast. Piko fetches five seconds from the first keyframe, admits the clip, and fetches the rest only once it has played three (see `readAheadLimit` above). Keep the player's own probing inside what was fetched, too: FFmpeg probes up to 5 MB when it opens a stream, past a short head and onto a cold edge host — Piko caps it at 1 MB and one second for previews.
-
-**Warm a few, not many.** Twenty-odd clips warming at once split the line and mostly go unwatched. Piko keeps eight ready ahead of the furthest point reached and prepares the detail and length of twelve (the API calls are cheap, the bytes are not); with that, cold start was 1.9 s and nearly every swipe landed on a playable clip.
-
-## Transcodes
-
-**Use a transcode for previews and feeds, the original for watching.** A 720P transcode is a fraction of the original's bytes. It is MPEG-TS, so it has no index: seeking into it makes a player bisect by timestamp, which Piko measured at 4 to 18 s per start. Since any 188-byte-aligned slice of a TS plays from its next keyframe, cut the slice you need (offset from the average bitrate, rounded to 188) and serve it as a short file starting at 0 — no seek at all.
-
-**A transcode's length costs a probe.** Pass `streamSize` when you stored it; the client remembers probes for the process.
+**Store learned `knownStreamSize` by `(gcid, mediaId)`.** Transcode lengths belong to the content hash and variant, not the file object. Pass `streamSize` into `fileHandle` whenever known; otherwise capture `handle.knownStreamSize` after the first `206 Partial Content` response and persist it in your local metadata table so future opens skip the 1-byte size probe.
 
 ## Keeping bytes across restarts
 
-**Store the start, not the stream.** A `BlockStore` is offered every block the cache fetches; keep only what makes the next start instant. Piko keeps the first seconds and the last 512 KiB of each clip slice, 300 MB least-recently-used, plus a small record of gcid, `mediaId`, length and slice position. A clip seen before then starts from disk with no API call at all — 0.25 s to playing — while the link for the rest is fetched in the background with `handle.prewarm()`.
+**Store the start, not the stream.** Offer a `BlockStore` to `openCache` and persist only clip heads (or container headers/tails) keyed by `handle.contentKey` (`<GCID>/<mediaId>`). Previously viewed clips then render their first frame from disk in `~150–250 ms` with zero network wait.
 
-**Download through the cache when the file is also played.** A download into a `DurableBlockStore` shares the cache with the streams, so nothing is fetched twice — on a free account's 20 GiB of downstream a day, that is the difference between one episode and two. Ask for the container's head and tail first, then the middle, and call `download` again after a failure rather than retrying inside: the store remembers what it holds. `downloadTo` is for a file nobody plays.
-
-**Size a lease budget from the free space.** On an account that leases, set `client.leaseBudget = LeaseBudget(limit - usage)` from `getQuota()` once at start-up, after sweeping the lease folder, so the sweep's leftovers are not counted as used. `about` trails writes by more than a lease lasts, so re-reading it while leases run measures nothing useful.
+**Download through the cache when the file is also played.** `cache.download(ranges)` into a `DurableBlockStore` shares resident blocks with active `ReadTicket`s so nothing is fetched twice. Ask for head and tail ranges first, then the middle, and retry a failed download by calling `download` again — `missing` skips everything already persisted. Use `downloadTo` only for standalone files nobody is playing.
 
 ## Observing transfers
 
-**Log `RangeAttempt`s, but only the interesting ones, and sum up the rest.** Pass `onRangeAttempt` and log attempts that failed or took more than a second to first byte, with the host. Skip `Cancelled` — players cancel constantly — and skip the fast `Complete` ones, which arrive by the dozen per second. That one line tells a slow host from a slow line from a throttled link. Also count every attempt into a periodic summary — requests, bytes, first-byte times — since the slow ones alone mislead: a log of only those reads as if every request that got through barely did, and the fast majority that carried the bytes never shows. Piko writes one every ten seconds.
+**Log anomalous `RangeAttempt`s and pair them with a periodic summary.** Pass `onRangeAttempt` and log attempts that failed or exceeded `1 s` TTFB alongside `host`, `priority`, and `endReason`. Skip normal `Cancelled` outcomes (`Withdrawn`, `Preempted`, `BoundaryStop`) — VFS striping and seeks stop streams intentionally at `256 KiB` boundaries — and aggregate all attempts into a periodic summary (requests, delivered bytes, warm vs cold TTFB percentiles) so a handful of slow cold handshakes do not masquerade as overall link health.
 
-**Do not add host switching of your own.** The reader moves off a silent host within the first-response deadline and off one measured four times slower than a sibling, and tells the account; a wrapper that also reopens handles on slowness fights it. Nor a deadline of your own under the reader's, which reaches 10 s on a slow line: a player or proxy timeout shorter than that gives up while the reader is still on its way to another host. Log `RangeAttempt.host` to see where reads went.
+**Do not layer external host switching or shorter read timeouts on top of the SDK.** `HostHealth` and `RecoveryPolicy` already separate cold TLS handshakes from warm pooled RTT, route around silent or congested `dl-z01a` nodes, exclude non-steerable `dl-a10b` shards, and execute atomic permit handoffs on `OptimizedReplacement`. A proxy or player timeout shorter than `15 s` aborts reads while the SDK is legitimately completing a high-RTT cold handshake or switching edges.
 
-## Drive operations
+## Drive state, sync, and uploads
 
-**Wait for listings after changing them.** A listing trails a trash, move or restore by up to a second. After a mutation, trust the call's answer or poll the listing briefly; do not assert on it at once.
+**Keep local replicas in sync via `consumeFileChanges`, not recursive folder walks.** Persist `checkpoint.syncTime` (`lastSyncTime`) in the same local database transaction as the staged pages, and fall back to a full scan on `FileSyncVersionOutdatedException` ([[Delta Sync]]). Subscribe to `client.quotaFlow`, `transferQuotaFlow`, and `userProfileFlow` so UI quota indicators reflect local optimistic byte deltas immediately across `/drive/v1/about`'s settlement lag.
 
-**Poll tasks with `getTask`, never with the listing.** The listing's default filter hides new and finished tasks, and the listing overlays the produced file's state onto the task's.
+**Batch mutations await completion by default.** `batchMove`, `batchCopy`, `batchTrash`, `batchUntrash`, and `batchDelete` chunk by `500` IDs and wait for each server task; use `submitFileBatch` + `awaitTasks` when persisting crash-recovery journals.
 
-**Retry an offline task by submitting its URL again.** The server's RETRY does not work.
+**Poll tasks with `getTask` or `getTasks`, never with `listOfflineTasks`.** The task listing omits `PENDING` and `COMPLETE` by default and overlays deleted-output errors (`with=reference_resource`) onto finished transfers. Retry a failed offline download by calling `createUrlFile` again with `task.params["url"]`.
 
-**Choose instant or offline by count and size.** Instant is a second and 15 % of the size against the upload allowance; offline is minutes and the full size against the offline allowance, six times cheaper per byte. For a file or two, instant; for a pack, offline and `pruneOfflineOutput`.
+**Hash cheaply first when uploading.** Sample `60 KiB` via `XunleiCid` (`sampleCid` for remote sources) and check `gcidByCid`; compute full `PikPakHash` only on a miss, because PikPak accepts unchecked hashes on real uploads. Persist `UploadSession` for large files (`startUpload` / `continueUpload`).
 
-## Uploads
+## Budgets and network resilience
 
-**Hash cheaply first.** `XunleiCid` reads 60 KB; `gcidByCid` finds content PikPak already knows, which makes the upload instant. Hash the whole file only on a miss — a wrong gcid is accepted and poisons later instant uploads.
+**Keep `accountConnectionBudget = 16` on normal links; lower it on narrow lines or toggle `concurrentAcceleration = false` for debugging.** Raising `accountConnectionBudget` past `16` triggers CDN-wide `503` and TLS drops that admit *fewer* connections ([[Measurements]]). To adjust memory pressure dynamically (for example in Android `onTrimMemory`), call `client.setTransportMemoryBudgetBytes(bytes)`.
 
-**Persist the session for large files.** `startUpload` returns a serializable session; save it, and `continueUpload` sends only missing parts, from any process, for twelve hours.
-
-## Budgets
-
-**Leave the budgets alone on a good line; lower the account budget on a bad one.** On a line slower than about 0.8 MB/s × 16, more connections only make each slower and the slowest much slower: set `accountConnectionBudget` to roughly your bandwidth over 0.8 MB/s. Never raise it past 16 — the account then admits fewer, not more ([[Measurements]]).
-
-**Hold one `BandwidthLimiter` for the process** and pass it to every `downloadTo`, so the ceiling a user sets is a ceiling on the total. Change `bytesPerSecond` in place; there is no need to restart downloads.
-
-**Pick a root domain in the background, not on the first request.** Probe the four roots with `probeDomain` after start-up, compare `warmRequest` among the usable ones, and switch `client.domain` only for a clear margin; roots measured the same outside the evening peak, so switching on noise only churns.
-
-**Give the SDK its own HTTP clients.** Your app-wide client probably has ContentNegotiation and HttpRequestRetry, which break the CDN and compound the retries.
+**Refresh high-availability DNS fallbacks in the background.** Calling `client.fetchHighAvailabilityConfig()` after start-up populates `PikPakDnsFallback` so OkHttp can survive carrier DNS poisoning or unreachable default gateway IPs, and `probeDomain` lets you switch `client.domain` only when another root is measurably healthier.
