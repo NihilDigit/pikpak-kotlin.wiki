@@ -5,7 +5,7 @@
 ```kotlin
 repositories { mavenCentral() }
 dependencies {
-    implementation("io.github.nihildigit:pikpak-kotlin:3.0.0")
+    implementation("io.github.nihildigit:pikpak-kotlin:3.1.0")
     implementation("io.ktor:ktor-client-core:<your-ktor-version>")
     implementation("io.ktor:ktor-client-okhttp:<your-ktor-version>")   // or -darwin on iOS, or any engine
 }
@@ -96,6 +96,7 @@ By default the SDK builds two clients: one for the JSON API and one for the CDN 
 - The default API client allows 64 concurrent requests per host and 128 total, retaining HTTP/2 negotiation, with connect, request and socket timeouts of 15, 60 and 30 seconds.
 - The default CDN client pins HTTP/1.1 (the CDN offers no HTTP/2), keeps `perHostLimit * 2` idle pooled connections for 5 minutes across seeks, installs a `CdnConnectionListener` to distinguish reused pooled sockets from fresh handshakes, and registers live responses on `ActiveResponseGuard` so coroutine cancellation at header arrival never leaks an OkHttp `ResponseBody`.
 - Both OkHttp clients include an explicit TLS 1.2 fallback `ConnectionSpec` (`RESILIENT_CONNECTION_SPECS`) so Android 17+ Conscrypt recovers immediately when a mobile carrier or TUN middlebox drops an oversized TLS 1.3 + ML-KEM `ClientHello` with EOF, and both consult `PikPakOkHttpDns` for static gateway fallback IPs.
+- A third WebSocket client (pinned to HTTP/1.1 with no request/socket timeout) is created lazily only when opening a `subsrelay` real-time AI subtitle session ([[Subtitles]]) and closed in `PikPakClient.close()`.
 
 On Apple platforms the per-host connection cap is configured through Darwin. You may pass your own clients:
 

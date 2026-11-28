@@ -12,6 +12,7 @@ This wiki is the SDK's documentation beyond the README: how the pieces fit, what
 - [[Best Practices]] — what works, learned building a real client on it, with the reasons
 - [[Playback]] — reading a file: `TransferDemand`, `ReadTicket`, `PikPakFileCache`, handles, leases, prefetch, downloads, disk caching
 - [[Original Link Pools]] — original-media preference, CDN service pools, candidate host rewriting and concurrency modes
+- [[Subtitles]] — cloud subtitle index (`/oracle/subtitle`) and `subsrelay` real-time AI subtitle WebSocket sessions
 - [[Magnets and Instant Create]] — from a magnet to a playable file in about a second, without an offline task
 - [[Drive Operations]] — account state flows, files, folders, trash, stars, search, shares, play history, archives
 - [[Delta Sync]] — incremental file-change streams, server watermarks, batch task completion and `batchGetFileDetails`
@@ -34,4 +35,4 @@ This wiki is the SDK's documentation beyond the README: how the pieces fit, what
 
 ## Versions
 
-This wiki describes **3.0.0** (`main`). It is updated as part of every release; a page that disagrees with the code is a bug in the page.
+This wiki describes **3.1.0** (`main`). It is updated as part of every release; a page that disagrees with the code is a bug in the page.

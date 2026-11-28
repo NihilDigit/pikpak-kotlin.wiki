@@ -11,6 +11,7 @@
   - `ShareUnavailableException`, `ArchivePasswordException` — refusals that arrive as an HTTP 200 with a status inside.
   - `InteractiveLoginRequiredException` — a passwordless client (`passwordSupplier == null`) has no cached session (`NO_CREDENTIALS`) or had its refresh token definitively rejected (`REFRESH_EXPIRED`), so the caller must return the user to interactive browser or password sign-in. Thrown before any `captcha/init` call is attempted.
   - `DeviceAuthorizationException` — terminal failure in RFC 8628 device authorization (`reason`: `EXPIRED_TOKEN`, `ACCESS_DENIED`, `INVALID_GRANT`, `ALREADY_POLLING`, or `PROTOCOL_ERROR`). Transient `429`/`5xx` responses and network interruptions during `awaitDeviceAuthorization` back off and keep polling until `expiresAtEpochSeconds`.
+  - `AiSubtitleQuotaExceededException` — `getAiSubtitleNode` reported that the account's `subsrelay` AI subtitle quota for the current period is exhausted (carries `node` and `nextResetTime` in `errorDescription`; see [[Subtitles]]).
 - **The engine's own IO exception** — a request that got no answer at all: a timeout, a refused connection, a dropped network. It is not wrapped, because callers depend on telling "offline" from "refused": the two call for opposite handling.
 - **Whatever a password supplier throws**, unchanged.
 - **`CancellationException`** passes through everywhere.

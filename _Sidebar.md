@@ -5,6 +5,7 @@ Using the SDK
 - [[Best Practices]]
 - [[Playback]]
 - [[Original Link Pools]]
+- [[Subtitles]]
 - [[Magnets and Instant Create]]
 - [[Drive Operations]]
 - [[Delta Sync]]
