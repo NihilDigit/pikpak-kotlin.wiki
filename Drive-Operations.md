@@ -134,14 +134,23 @@ client.listMyShares()
 client.deleteShares(listOf(share.shareId))
 
 val shareId = shareIdFromUrl(url) ?: return
-val info = client.getShareInfo(shareId, passCode = "zq47")               // top level, and a pass-code token
+val info = client.getShareInfo(shareId, passCode = "zq47")               // top level, pass-code token, isFollow, newIds
 client.listShareFiles(shareId, info.passCodeToken, parentId = folderId)
 client.restoreShare(shareId, info.passCodeToken, fileIds, toParentId)    // a task of type restore
+
+client.listFollowedShares()                                              // shares followed by this account
+client.followShare(shareId, info.passCodeToken)                          // PUT /drive/v1/share/follow
+client.unfollowShare(shareId)                                            // PUT /drive/v1/share/unfollow
+client.getShareNewTag(shareId)                                           // isFollow, forbidFollow, newIds
+client.listShareUpdates()                                                // recent follow & update feed
+client.listShareUpdatesForShare(shareId)                                 // update records for one share
 ```
 
 Reading a share needs no login. An unreadable one still answers HTTP 200 and names the reason in its status — pass code missing or wrong, share cancelled — so the read calls throw `ShareUnavailableException` rather than return an empty folder. `GET /share` ignores `parent_id`; folders below the top level go through `listShareFiles` with the token.
 
 **Fact.** A restore finished in seconds and the copies landed directly in `toParentId`, without the share's folders above them. The task names no new ids (the `trace_file_ids` the web client reads was absent), so a caller finds the copies by listing the destination; each keeps `original_share_id`, `original_file_id` and the share link in `params`. Restoring one's own share fails with `file_restore_own`, `error_code` 9 (2026-09-24).
+
+**Fact (2026-12-04).** Following and unfollowing a share (`PUT /drive/v1/share/follow`, `PUT /drive/v1/share/unfollow`) require HTTP `PUT`; `POST` is rejected with HTTP 501 `Method Not Allowed`. `GET /drive/v1/share` also returns `is_follow`, `forbid_follow`, `last_save_time`, `new_ids`, and `created_time` directly. The `/share_updates/v1/*` endpoints (`list_follow`, `review`, `review/all`) report errors via `code`/`message` rather than `error_code` and return a numeric `page_token` where `0` marks the last page; `listFollowedShares`, `listShareUpdates`, and `listShareUpdatesForShare` throw `PikPakException` on `code != 0` and normalize `0`/`null` to an empty `nextPageToken`.
 
 ## Play history
 
